@@ -42,6 +42,89 @@ Route::get('/clear-cache', function () {
     return 'Cache, optimized files and views cleared successfully.';
 });
 
+Route::get('/testsms', function () {
+    $payload = [
+        'apikey' => config('services.sms.apikey'),
+        'secretkey' => config('services.sms.secretkey'),
+        'callerID' => 'Uttara KS3',
+        'toUser' => '8801760440622',
+        'messageContent' => 'test message',
+    ];
+
+    if (!$payload['apikey'] || !$payload['secretkey']) {
+        return response()->json(['message' => 'Test SMS API credentials are missing.'], 500);
+    }
+
+    $ch = curl_init('https://sms.covex.com.bd:2765/sendtext');
+    curl_setopt_array($ch, [
+        CURLOPT_POST => true,
+        CURLOPT_HTTPHEADER => ['Content-Type: application/json'],
+        CURLOPT_POSTFIELDS => json_encode($payload),
+        CURLOPT_RETURNTRANSFER => true,
+        CURLOPT_CONNECTTIMEOUT => 10,
+        CURLOPT_TIMEOUT => 30,
+    ]);
+
+    $body = curl_exec($ch);
+    $curlError = curl_error($ch);
+    $httpStatus = curl_getinfo($ch, CURLINFO_HTTP_CODE);
+    curl_close($ch);
+
+    if ($body === false) {
+        return response()->json([
+            'http_status' => $httpStatus,
+            'error' => $curlError,
+        ], 502);
+    }
+
+    return response()->json([
+        'http_status' => $httpStatus,
+        'response' => json_decode($body, true) ?? $body,
+    ], $httpStatus >= 200 && $httpStatus < 300 ? 200 : 502);
+});
+
+Route::get('/smsbalance', function () {
+    abort_unless(auth()->check() && auth()->user()->role === 'admin', 403);
+
+    $apiKey = config('services.sms.apikey');
+    $secretKey = config('services.sms.secretkey');
+
+    if (!$apiKey || !$secretKey) {
+        return response()->json(['message' => 'SMS balance API credentials are missing.'], 500);
+    }
+
+    $ch = curl_init('https://sms.covex.com.bd:2765/api/v3/balance');
+    curl_setopt_array($ch, [
+        CURLOPT_POST => true,
+        CURLOPT_HTTPHEADER => ['Content-Type: application/json'],
+        CURLOPT_POSTFIELDS => json_encode([
+            'apikey' => $apiKey,
+            'secretkey' => $secretKey,
+            'clienttransid' => '123456',
+        ]),
+        CURLOPT_RETURNTRANSFER => true,
+        CURLOPT_CONNECTTIMEOUT => 10,
+        CURLOPT_TIMEOUT => 30,
+    ]);
+
+    $body = curl_exec($ch);
+    $curlError = curl_error($ch);
+    $httpStatus = curl_getinfo($ch, CURLINFO_HTTP_CODE);
+    curl_close($ch);
+
+    if ($body === false) {
+        return response()->json([
+            'http_status' => $httpStatus,
+            'error' => $curlError,
+        ], 502);
+    }
+
+    return response()->json(
+        json_decode($body, true) ?? ['response' => $body],
+        $httpStatus >= 200 && $httpStatus < 300 ? 200 : 502
+    );
+});
+
 Route::middleware('guest')->name('member.')->group(function () {
     Route::get('/member-login', [MemberOtpController::class, 'showPhoneForm'])->name('otp.phone');
     Route::post('/member-login/send-otp', [MemberOtpController::class, 'sendOtp'])->name('otp.send');

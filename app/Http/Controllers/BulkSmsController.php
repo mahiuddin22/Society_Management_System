@@ -17,7 +17,45 @@ class BulkSmsController extends Controller
     public function index(Request $request)
     {
         try {
-            $balanceResponse = app(SmsGateway::class)->balance();
+            $apiKey = config('services.sms.apikey');
+            $secretKey = config('services.sms.secretkey');
+
+            if (!$apiKey || !$secretKey) {
+                throw new \RuntimeException('SMS balance API credentials are not configured.');
+            }
+
+            $ch = curl_init('https://sms.covex.com.bd:2765/api/v3/balance');
+            curl_setopt_array($ch, [
+                CURLOPT_POST => true,
+                CURLOPT_HTTPHEADER => ['Content-Type: application/json'],
+                CURLOPT_POSTFIELDS => json_encode([
+                    'apikey' => $apiKey,
+                    'secretkey' => $secretKey,
+                    'clienttransid' => '123456',
+                ]),
+                CURLOPT_RETURNTRANSFER => true,
+                CURLOPT_CONNECTTIMEOUT => 10,
+                CURLOPT_TIMEOUT => 30,
+            ]);
+
+            $responseBody = curl_exec($ch);
+            $curlError = curl_error($ch);
+            $httpStatus = curl_getinfo($ch, CURLINFO_HTTP_CODE);
+            curl_close($ch);
+
+            if ($responseBody === false) {
+                throw new \RuntimeException('SMS balance request failed: ' . $curlError);
+            }
+
+            if ($httpStatus < 200 || $httpStatus >= 300) {
+                throw new \RuntimeException('SMS balance provider returned HTTP ' . $httpStatus);
+            }
+
+            $balanceResponse = json_decode($responseBody, true);
+            if (!is_array($balanceResponse)) {
+                throw new \RuntimeException('SMS balance provider returned invalid JSON.');
+            }
+
             $statusInfo = $balanceResponse['statusInfo'] ?? [];
             $statusInfo = is_array($statusInfo) ? $statusInfo : [];
             $balanceStatus = $statusInfo['statusCode'] ?? null;

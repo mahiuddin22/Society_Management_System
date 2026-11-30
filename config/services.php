@@ -4,7 +4,6 @@ return [
 
     'sms' => [
         'url' => env('SMS_GATEWAY_URL', 'http://sms.covex.com.bd:2760/sendtext'),
-        'balance_url' => env('SMS_GATEWAY_BALANCE_URL', 'http://sms.covex.com.bd:2760/api/v3/balance'),
         'apikey' => env('SMS_GATEWAY_API_KEY'),
         'secretkey' => env('SMS_GATEWAY_SECRET_KEY'),
         'caller_id' => env('SMS_GATEWAY_CALLER_ID', 'Uttara KS3'),
