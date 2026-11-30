@@ -398,8 +398,9 @@ class HomeController extends Controller
     {
         $user = auth()->user();
         $data = $request->validate([
-            'password' => ['required', 'current_password'],
-            'new_password' => ['required', 'string', 'min:6', 'confirmed'],
+            'current_password' => ['required', 'current_password'],
+            'new_password' => ['required', 'string', 'min:6'],
+            'confirm_password' => ['required', 'same:new_password'],
         ]);
 
         $user->update(['password' => bcrypt($data['new_password'])]);

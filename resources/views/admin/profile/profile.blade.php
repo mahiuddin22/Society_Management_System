@@ -208,8 +208,8 @@
                                 @csrf
                                 @method('PUT')
                                 <div class="mb-3">
-                                    <label for="password" class="form-label">Enter Old Password</label>
-                                    <input type="password" name="password" class="form-control" id="password">
+                                    <label for="current_password" class="form-label">Enter Old Password</label>
+                                    <input type="password" name="current_password" class="form-control" id="current_password" autocomplete="current-password" required>
                                     @if (Route::has('password.request'))
                                     <div class="forgot-password">
                                         <a href="{{ route('password.request') }}" class="text-decoration-none">Forgot your password?</a>
@@ -220,11 +220,11 @@
                                     <div class="row">
                                         <div class="col-md-6">
                                             <label for="new_password" class="form-label">Enter New Password</label>
-                                            <input type="password" name="new_password" class="form-control" id="new_password">
+                                            <input type="password" name="new_password" class="form-control" id="new_password" autocomplete="new-password" required>
                                         </div>
                                         <div class="col-md-6">
                                             <label for="confirm_password" class="form-label">Confirm New Password</label>
-                                            <input type="password" name="confirm_password" class="form-control" id="confirm_password">
+                                            <input type="password" name="confirm_password" class="form-control" id="confirm_password" autocomplete="new-password" required>
                                         </div>
                                     </div>
                                 </div>
