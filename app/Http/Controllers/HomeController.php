@@ -399,8 +399,15 @@ class HomeController extends Controller
         $user = auth()->user();
         $data = $request->validate([
             'current_password' => ['required', 'current_password'],
-            'new_password' => ['required', 'string', 'min:6'],
+            'new_password' => [
+                'required',
+                'string',
+                'min:6',
+                'regex:/^(?=.*[A-Z])(?=.*[0-9])(?=.*[^A-Za-z0-9\s]).*$/',
+            ],
             'confirm_password' => ['required', 'same:new_password'],
+        ], [
+            'new_password.regex' => 'The new password must include an uppercase letter, a number, and a special character.',
         ]);
 
         $user->update(['password' => bcrypt($data['new_password'])]);

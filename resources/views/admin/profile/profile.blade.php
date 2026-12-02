@@ -221,6 +221,12 @@
                                         <div class="col-md-6">
                                             <label for="new_password" class="form-label">Enter New Password</label>
                                             <input type="password" name="new_password" class="form-control" id="new_password" autocomplete="new-password" required>
+                                            <ul class="password-requirements list-unstyled small mt-2 mb-0" aria-live="polite">
+                                                <li data-rule="length" class="text-muted"><span aria-hidden="true">○</span> At least 6 characters</li>
+                                                <li data-rule="uppercase" class="text-muted"><span aria-hidden="true">○</span> At least 1 capital letter</li>
+                                                <li data-rule="number" class="text-muted"><span aria-hidden="true">○</span> At least 1 number</li>
+                                                <li data-rule="special" class="text-muted"><span aria-hidden="true">○</span> At least 1 special character</li>
+                                            </ul>
                                         </div>
                                         <div class="col-md-6">
                                             <label for="confirm_password" class="form-label">Confirm New Password</label>
@@ -241,4 +247,32 @@
         </div>
     </div>
 </section>
+<script>
+    document.addEventListener('DOMContentLoaded', function () {
+        const passwordInput = document.getElementById('new_password');
+        const requirements = document.querySelectorAll('.password-requirements [data-rule]');
+
+        if (!passwordInput || requirements.length === 0) return;
+
+        const rules = {
+            length: value => value.length >= 6,
+            uppercase: value => /[A-Z]/.test(value),
+            number: value => /[0-9]/.test(value),
+            special: value => /[^A-Za-z0-9]/.test(value),
+        };
+
+        function updatePasswordRequirements() {
+            requirements.forEach(function (item) {
+                const passed = rules[item.dataset.rule](passwordInput.value);
+                item.classList.toggle('text-success', passed);
+                item.classList.toggle('text-muted', !passed);
+                const mark = item.querySelector('span');
+                if (mark) mark.textContent = passed ? '✓' : '○';
+            });
+        }
+
+        passwordInput.addEventListener('input', updatePasswordRequirements);
+        updatePasswordRequirements();
+    });
+</script>
 @endsection

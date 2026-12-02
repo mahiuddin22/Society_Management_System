@@ -217,9 +217,15 @@
 
                             <div class="col-md-6">
                                 <label for="password" class="form-label">New Password <span class="text-danger">*</span></label>
-                                <input type="password" name="new_password" id="password" class="form-control @error('password') is-invalid @enderror" placeholder="Enter new password" required>
+                                <input type="password" name="new_password" id="password" class="form-control @error('new_password') is-invalid @enderror" placeholder="Enter new password" required>
+                                <div id="settingsPasswordRules" class="small mt-2" aria-live="polite">
+                                    <div class="password-rule text-danger" data-rule="length"><i class="bi bi-x-circle me-1"></i>At least 6 characters</div>
+                                    <div class="password-rule text-danger" data-rule="uppercase"><i class="bi bi-x-circle me-1"></i>At least one uppercase letter</div>
+                                    <div class="password-rule text-danger" data-rule="number"><i class="bi bi-x-circle me-1"></i>At least one number</div>
+                                    <div class="password-rule text-danger" data-rule="special"><i class="bi bi-x-circle me-1"></i>At least one special character</div>
+                                </div>
 
-                                @error('password')
+                                @error('new_password')
                                 <div class="invalid-feedback">{{ $message }}</div>
                                 @enderror
                             </div>
@@ -246,6 +252,29 @@
 @endsection
 @push('scripts')
 <script>
+    const settingsPassword = document.getElementById('password');
+    const settingsPasswordRules = document.getElementById('settingsPasswordRules');
+    if (settingsPassword && settingsPasswordRules) {
+        function updateSettingsPasswordRules() {
+            const value = settingsPassword.value;
+            const satisfied = {
+                length: value.length >= 6,
+                uppercase: /[A-Z]/.test(value),
+                number: /[0-9]/.test(value),
+                special: /[^A-Za-z0-9\s]/.test(value)
+            };
+            settingsPasswordRules.querySelectorAll('.password-rule').forEach(function(rule) {
+                const valid = satisfied[rule.dataset.rule];
+                rule.classList.toggle('text-success', valid);
+                rule.classList.toggle('text-danger', !valid);
+                rule.querySelector('i').className = valid ? 'bi bi-check-circle-fill me-1' : 'bi bi-x-circle me-1';
+            });
+            settingsPassword.setCustomValidity(Object.values(satisfied).every(Boolean) ? '' : 'Password must meet all listed requirements.');
+        }
+        settingsPassword.addEventListener('input', updateSettingsPasswordRules);
+        updateSettingsPasswordRules();
+    }
+
     [
         { area: 'logo-upload-area', input: 'logo', preview: 'logo-preview' },
         { area: 'login-background-upload-area', input: 'login_background_image', preview: 'login-background-preview' },

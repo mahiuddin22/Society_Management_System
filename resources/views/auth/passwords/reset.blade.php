@@ -112,6 +112,12 @@
 
                         <div class="col-md-6">
                             <input id="password" type="password" class="form-control @error('password') is-invalid @enderror" name="password" required autocomplete="new-password">
+                            <div id="passwordRules" class="small mt-2" aria-live="polite">
+                                <div class="password-rule text-danger" data-rule="length"><span aria-hidden="true">✗</span> At least 6 characters</div>
+                                <div class="password-rule text-danger" data-rule="uppercase"><span aria-hidden="true">✗</span> At least one uppercase letter</div>
+                                <div class="password-rule text-danger" data-rule="number"><span aria-hidden="true">✗</span> At least one number</div>
+                                <div class="password-rule text-danger" data-rule="special"><span aria-hidden="true">✗</span> At least one special character</div>
+                            </div>
 
                             <div class="invalid-feedback">Please write a password.</div>
                             @error('password')
@@ -154,6 +160,27 @@
             'use strict';
 
             const forms = document.querySelectorAll('.needs-validation');
+            const password = document.getElementById('password');
+            const rules = document.getElementById('passwordRules');
+
+            function updatePasswordRules() {
+                const value = password.value;
+                const satisfied = {
+                    length: value.length >= 6,
+                    uppercase: /[A-Z]/.test(value),
+                    number: /[0-9]/.test(value),
+                    special: /[^A-Za-z0-9\s]/.test(value)
+                };
+                rules.querySelectorAll('.password-rule').forEach(rule => {
+                    const valid = satisfied[rule.dataset.rule];
+                    rule.classList.toggle('text-success', valid);
+                    rule.classList.toggle('text-danger', !valid);
+                    rule.querySelector('span').textContent = valid ? '✓' : '✗';
+                });
+                password.setCustomValidity(Object.values(satisfied).every(Boolean) ? '' : 'Password must meet all listed requirements.');
+            }
+            password.addEventListener('input', updatePasswordRules);
+            updatePasswordRules();
 
             Array.from(forms).forEach(form => {
                 form.addEventListener('submit', event => {

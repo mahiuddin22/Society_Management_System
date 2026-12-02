@@ -150,8 +150,11 @@ class SettingController extends Controller
     {
         $request->validate([
             'current_password'      => 'required',
-            'new_password'          => 'required',
+            'new_password'          => ['required', 'string', 'min:6', 'regex:/^(?=.*[A-Z])(?=.*[0-9])(?=.*[^A-Za-z0-9\s]).*$/'],
             'password_confirmation' => 'required|same:new_password',
+        ], [
+            'new_password.min' => 'Password must be at least 6 characters.',
+            'new_password.regex' => 'Password must include an uppercase letter, a number, and a special character.',
         ]);
 
         $user = User::find(auth()->id());

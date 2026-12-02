@@ -173,7 +173,6 @@ class BulkSmsController extends Controller
             }
         }
 
-
         return redirect()->back()->with('success', 'Sms Sent Successfully');
     }
 
