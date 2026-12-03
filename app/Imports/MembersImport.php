@@ -5,27 +5,28 @@ namespace App\Imports;
 use App\Models\PlotAndUnit;
 use App\Models\PlotType;
 use App\Models\Road;
-use App\Models\User;
 use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
-use Illuminate\Support\Facades\Hash;
 use Illuminate\Support\Str;
 use Maatwebsite\Excel\Concerns\ToCollection;
+use Maatwebsite\Excel\Concerns\WithMultipleSheets;
 use Maatwebsite\Excel\Concerns\WithHeadingRow;
 use Maatwebsite\Excel\Concerns\WithChunkReading;
 
-class MembersImport implements ToCollection, WithHeadingRow, WithChunkReading
+class MembersImport implements ToCollection, WithHeadingRow, WithChunkReading, WithMultipleSheets
 {
     protected string $jobId;
+    protected int $sheetIndex;
     protected array $roadCache = [];
     protected array $plotTypeCache = [];
     protected array $existingKeys = [];
     protected array $usedUniqueIds = [];
 
-    public function __construct(string $jobId)
+    public function __construct(string $jobId, int $sheetIndex = 0)
     {
         $this->jobId = $jobId;
+        $this->sheetIndex = $sheetIndex;
 
         // 1. Existing roads cache kora
         Road::all(['id', 'number'])->each(function ($r) {
@@ -47,6 +48,12 @@ class MembersImport implements ToCollection, WithHeadingRow, WithChunkReading
                 $hashKey = $this->makeDuplicateKey($item->road_id, $item->holding_no, $item->flat_no, $item->name);
                 $this->existingKeys[$hashKey] = true;
             });
+    }
+
+    /** Import only the worksheet used by the row counter. */
+    public function sheets(): array
+    {
+        return [$this->sheetIndex => $this];
     }
 
     /**
@@ -131,22 +138,6 @@ class MembersImport implements ToCollection, WithHeadingRow, WithChunkReading
                 $phone    = $this->formatPhoneNumber($rawPhone);
                 $email     = !empty($row['person_email']) ? substr(trim((string)$row['person_email']), 0, 254) : null;
                 $uniqueId = substr($this->generateUniqueId($roadNumberClean ?: '0', $holdingNo, $flatNo, $rawPlotType), 0, 30);
-
-                // Create or sync the member account using the imported contact details.
-                // Rows without a phone number cannot be uniquely matched to a user.
-                if ($phone !== '') {
-                    User::updateOrCreate(
-                        ['phone' => $phone],
-                        [
-                            'uid'     => $uniqueId,
-                            'role'     => 'member',
-                            'name'     => $contactName,
-                            'email'    => $email,
-                            'password' => Hash::make(Str::random(10)),
-                            'phone'    => $phone,
-                        ]
-                    );
-                }
 
                 $totalFlat     = isset($row['total_flat']) && is_numeric($row['total_flat']) ? (int)$row['total_flat'] : 0;
                 $occupiedFlat  = isset($row['occupied_flat']) && is_numeric($row['occupied_flat']) ? (int)$row['occupied_flat'] : 0;

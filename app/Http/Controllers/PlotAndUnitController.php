@@ -295,9 +295,11 @@ class PlotAndUnitController extends Controller
 
         // Quick row count using PhpSpreadsheet (total row count for accurate % calculation)
         $totalRows = 0;
+        $activeSheetIndex = 0;
         try {
             $spreadsheet = \PhpOffice\PhpSpreadsheet\IOFactory::load($fullPath);
-            $totalRows = max(0, $spreadsheet->getActiveSheet()->getHighestRow() - 1);
+            $activeSheetIndex = $spreadsheet->getActiveSheetIndex();
+            $totalRows = max(0, $spreadsheet->getActiveSheet()->getHighestDataRow() - 1);
         } catch (\Exception $e) {
             $totalRows = 1000; // fallback estimate
         }
@@ -314,7 +316,7 @@ class PlotAndUnitController extends Controller
         ], 600);
 
         try {
-            Excel::import(new \App\Imports\MembersImport($jobId), $fullPath);
+            Excel::import(new \App\Imports\MembersImport($jobId, $activeSheetIndex), $fullPath);
 
             // Fetch final stats
             $finalProgress = Cache::get("import_progress_{$jobId}", []);
