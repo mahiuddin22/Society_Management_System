@@ -5,9 +5,11 @@ namespace App\Imports;
 use App\Models\PlotAndUnit;
 use App\Models\PlotType;
 use App\Models\Road;
+use App\Models\User;
 use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Hash;
 use Illuminate\Support\Str;
 use Maatwebsite\Excel\Concerns\ToCollection;
 use Maatwebsite\Excel\Concerns\WithMultipleSheets;
@@ -21,6 +23,7 @@ class MembersImport implements ToCollection, WithHeadingRow, WithChunkReading, W
     protected array $roadCache = [];
     protected array $plotTypeCache = [];
     protected array $existingKeys = [];
+    protected array $existingUniqueIds = [];
     protected array $usedUniqueIds = [];
 
     public function __construct(string $jobId, int $sheetIndex = 0)
@@ -42,11 +45,12 @@ class MembersImport implements ToCollection, WithHeadingRow, WithChunkReading, W
 
         // 3. Database-er existing records memory-te load kora jate duplicate skip hoy
         PlotAndUnit::query()
-            ->select(['road_id', 'holding_no', 'flat_no', 'name'])
+            ->select(['road_id', 'holding_no', 'flat_no', 'name', 'unique_id'])
             ->get()
             ->each(function ($item) {
                 $hashKey = $this->makeDuplicateKey($item->road_id, $item->holding_no, $item->flat_no, $item->name);
                 $this->existingKeys[$hashKey] = true;
+                $this->existingUniqueIds[$hashKey] = $item->unique_id;
             });
     }
 
@@ -94,6 +98,7 @@ class MembersImport implements ToCollection, WithHeadingRow, WithChunkReading, W
         ]);
 
         $records = [];
+        $users = [];
         $now = now();
 
         foreach ($rows as $row) {
@@ -120,8 +125,11 @@ class MembersImport implements ToCollection, WithHeadingRow, WithChunkReading, W
             // SMART DUPLICATE CHECK
             // ========================================================
             $rowKey = $this->makeDuplicateKey($roadId, $holdingNo, $flatNo, $contactName, $rawPlotType);
-
             if (isset($this->existingKeys[$rowKey])) {
+                $existingUniqueId = $this->existingUniqueIds[$rowKey] ?? null;
+                if ($existingUniqueId) {
+                    $users[] = $this->userData($existingUniqueId, $contactName, $flatNo, $holdingNo, $row);
+                }
                 // DB ba sheet-er ager row-te already thakle skip hobe
                 $progress['skipped']++;
                 continue;
@@ -179,6 +187,9 @@ class MembersImport implements ToCollection, WithHeadingRow, WithChunkReading, W
                     'updated_at'      => $now,
                 ];
 
+                $users[] = $this->userData($uniqueId, $contactName, $flatNo, $holdingNo, $row);
+                $this->existingUniqueIds[$rowKey] = $uniqueId;
+
                 $progress['success']++;
             } catch (\Exception $e) {
                 $progress['skipped']++;
@@ -192,6 +203,19 @@ class MembersImport implements ToCollection, WithHeadingRow, WithChunkReading, W
             DB::table('plot_and_units')->insert($records);
         }
 
+        foreach ($users as $member) {
+            User::firstOrCreate(
+                ['uid' => $member['uid']],
+                [
+                    'role'     => 'member',
+                    'name'     => $member['name'],
+                    'email'    => $member['email'],
+                    'phone'    => $member['phone'],
+                    'password' => Hash::make(Str::random(32)),
+                ]
+            );
+        }
+
         // Live progress percentage calculation
         $total = $progress['total'] ?: 1;
         $progress['percentage'] = min(99, round(($progress['processed'] / $total) * 100));
@@ -202,6 +226,19 @@ class MembersImport implements ToCollection, WithHeadingRow, WithChunkReading, W
     public function chunkSize(): int
     {
         return 300;
+    }
+
+    protected function userData(string $uniqueId, string $contactName, ?string $flatNo, string $holdingNo, $row): array
+    {
+        $phone = $this->formatPhoneNumber((string)($row['person_phone'] ?? $row['phone'] ?? ''));
+        $email = !empty($row['person_email']) ? substr(trim((string)$row['person_email']), 0, 254) : null;
+
+        return [
+            'uid'   => $uniqueId,
+            'name'  => substr($contactName ?: ($flatNo ? "Resident {$flatNo}" : "Holding {$holdingNo}"), 0, 100),
+            'email' => $email,
+            'phone' => $phone ?: '',
+        ];
     }
 
     protected function resolveRoadId(string $rawRoad, string $roadNumberClean): int
