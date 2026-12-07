@@ -22,8 +22,6 @@ class MembersImport implements ToCollection, WithHeadingRow, WithChunkReading, W
     protected int $sheetIndex;
     protected array $roadCache = [];
     protected array $plotTypeCache = [];
-    protected array $existingKeys = [];
-    protected array $existingUniqueIds = [];
     protected array $usedUniqueIds = [];
 
     public function __construct(string $jobId, int $sheetIndex = 0)
@@ -43,46 +41,16 @@ class MembersImport implements ToCollection, WithHeadingRow, WithChunkReading, W
             $this->plotTypeCache[strtolower(trim($pt->name))] = $pt->id;
         });
 
-        // 3. Database-er existing records memory-te load kora jate duplicate skip hoy
-        PlotAndUnit::query()
-            ->select(['road_id', 'holding_no', 'flat_no', 'name', 'unique_id'])
-            ->get()
-            ->each(function ($item) {
-                $hashKey = $this->makeDuplicateKey($item->road_id, $item->holding_no, $item->flat_no, $item->name);
-                $this->existingKeys[$hashKey] = true;
-                $this->existingUniqueIds[$hashKey] = $item->unique_id;
-            });
+        // Reserve IDs already in the database so every imported row gets its own UID.
+        PlotAndUnit::query()->pluck('unique_id')->each(function ($uniqueId) {
+            $this->usedUniqueIds[(string) $uniqueId] = true;
+        });
     }
 
     /** Import only the worksheet used by the row counter. */
     public function sheets(): array
     {
         return [$this->sheetIndex => $this];
-    }
-
-    /**
-     * Smart Duplicate Key Generator
-     * Flat no missing thakle contact name ba plot type diye track korbe
-     */
-    protected function makeDuplicateKey($roadId, $holdingNo, ?string $flatNo, ?string $contactName = null, ?string $plotType = null): string
-    {
-        $cleanHolding = strtolower(trim((string)$holdingNo));
-        $cleanFlat    = strtolower(trim((string)$flatNo));
-        $cleanName    = strtolower(preg_replace('/[^a-zA-Z0-9]/', '', (string)$contactName));
-
-        // 1. Flat no thakle flat diye check
-        if (!empty($cleanFlat)) {
-            return "{$roadId}_{$cleanHolding}_flat_{$cleanFlat}";
-        }
-
-        // 2. Flat no na thakle name diye check (ekoi holding-e alada manush skip hobe na)
-        if (!empty($cleanName)) {
-            return "{$roadId}_{$cleanHolding}_name_{$cleanName}";
-        }
-
-        // 3. Flat ebong name duto-i missing thakle plot type diye unique dhore
-        $cleanType = strtolower(trim((string)$plotType));
-        return "{$roadId}_{$cleanHolding}_main_{$cleanType}";
     }
 
     public function collection(Collection $rows)
@@ -118,25 +86,14 @@ class MembersImport implements ToCollection, WithHeadingRow, WithChunkReading, W
             $roadNumberClean = (string) preg_replace('/[^0-9]/', '', $rawRoad);
             $roadId = $this->resolveRoadId($rawRoad, $roadNumberClean);
 
-            $flatNo      = !empty($row['person_flat_no']) ? trim((string)$row['person_flat_no']) : null;
-            $rawPlotType = trim((string)($row['plot_type'] ?? ''));
-
-            // ========================================================
-            // SMART DUPLICATE CHECK
-            // ========================================================
-            $rowKey = $this->makeDuplicateKey($roadId, $holdingNo, $flatNo, $contactName, $rawPlotType);
-            if (isset($this->existingKeys[$rowKey])) {
-                $existingUniqueId = $this->existingUniqueIds[$rowKey] ?? null;
-                if ($existingUniqueId) {
-                    $users[] = $this->userData($existingUniqueId, $contactName, $flatNo, $holdingNo, $row);
-                }
-                // DB ba sheet-er ager row-te already thakle skip hobe
-                $progress['skipped']++;
-                continue;
+            $rawFlatNo = $row['person_flat_no'] ?? null;
+            if ($rawFlatNo === null || trim((string) $rawFlatNo) === '') {
+                $rawFlatNo = $row['flat_numbers'] ?? null;
             }
-
-            // Sheet-er porer row-te same data asle jate duplicate dhora pore
-            $this->existingKeys[$rowKey] = true;
+            $flatNo = ($rawFlatNo === null || trim((string) $rawFlatNo) === '')
+                ? null
+                : trim((string) $rawFlatNo);
+            $rawPlotType = trim((string)($row['plot_type'] ?? ''));
 
             try {
                 $plotTypeId = $this->resolvePlotTypeId($rawPlotType);
@@ -188,7 +145,6 @@ class MembersImport implements ToCollection, WithHeadingRow, WithChunkReading, W
                 ];
 
                 $users[] = $this->userData($uniqueId, $contactName, $flatNo, $holdingNo, $row);
-                $this->existingUniqueIds[$rowKey] = $uniqueId;
 
                 $progress['success']++;
             } catch (\Exception $e) {
@@ -340,12 +296,14 @@ class MembersImport implements ToCollection, WithHeadingRow, WithChunkReading, W
         $base = substr($base, 0, 24);
 
         $final = $base;
-        if (isset($this->usedUniqueIds[$final])) {
-            $this->usedUniqueIds[$final]++;
-            $final = $base . '-' . $this->usedUniqueIds[$final];
-        } else {
-            $this->usedUniqueIds[$final] = 1;
+        $suffixNumber = 2;
+
+        while (isset($this->usedUniqueIds[$final])) {
+            $suffix = '-' . $suffixNumber++;
+            $final = substr($base, 0, 30 - strlen($suffix)) . $suffix;
         }
+
+        $this->usedUniqueIds[$final] = true;
 
         return $final;
     }
