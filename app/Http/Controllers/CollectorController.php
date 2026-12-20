@@ -189,6 +189,14 @@ class CollectorController extends Controller
             ->with('success', 'Collector updated successfully.');
     }
 
+    public function destroy($id)
+    {
+        User::where('role', 'collector')->findOrFail($id)->deleteWithAssignments();
+
+        return redirect()->route('admin.collectors.index')
+            ->with('success', 'Collector deleted and assignments released.');
+    }
+
     public function assignRoad($id)
     {
         $collector = User::where('role', 'collector')->findOrFail($id);

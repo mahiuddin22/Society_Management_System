@@ -48,6 +48,26 @@ class User extends Authenticatable
         'password' => 'hashed',
     ];
 
+    public function deleteWithAssignments(): void
+    {
+        \Illuminate\Support\Facades\DB::transaction(function () {
+            static::whereKey($this->id)->lockForUpdate()->firstOrFail();
+            $roads = Road::where('collector_id', $this->id)->orderBy('id')->lockForUpdate()->get();
+            foreach ($roads as $road) {
+                $replacement = \Illuminate\Support\Facades\DB::table('collector_road')
+                    ->where('road_id', $road->id)
+                    ->where('collector_id', '<>', $this->id)
+                    ->orderBy('collector_id')
+                    ->value('collector_id');
+                $road->collector_id = $replacement;
+                $road->save();
+            }
+
+            // Foreign keys remove only this user's assignment rows.
+            $this->delete();
+        });
+    }
+
     public function assignedPlots()
     {
         return $this->belongsToMany(PlotAndUnit::class, 'collector_plot', 'collector_id', 'plot_and_unit_id')
