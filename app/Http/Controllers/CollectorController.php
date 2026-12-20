@@ -3,6 +3,7 @@
 namespace App\Http\Controllers;
 
 use App\Models\Road;
+use App\Models\PlotAndUnit;
 use App\Models\User;
 use App\Models\Payment;
 use App\Exports\ReportExport;
@@ -15,7 +16,7 @@ class CollectorController extends Controller
 {
     public function index()
     {
-        $collectors = User::with(['assignedRoads' => function ($query) {
+        $collectors = User::with(['assignedPlots', 'assignedRoads' => function ($query) {
             $query->orderBy('number');
         }])->where('role', 'collector');
 
@@ -32,7 +33,7 @@ class CollectorController extends Controller
 
     public function paymentHistory($id)
     {
-        $collector = User::with(['assignedRoads' => function ($query) {
+        $collector = User::with(['assignedPlots', 'assignedRoads' => function ($query) {
             $query->orderBy('number');
         }])->where('role', 'collector')->findOrFail($id);
 
@@ -48,11 +49,11 @@ class CollectorController extends Controller
         $firstMonth = $currentMonth->copy()->subMonths(11);
         $firstMonthKey = $firstMonth->format('Y-m');
         $currentMonthKey = $currentMonth->format('Y-m');
-        $roadIds = $collector->assignedRoads->pluck('id');
+        $plotIds = PlotAndUnit::forCollector($collector->id)->pluck('id');
 
         $monthlyTargets = DB::table('bills')
             ->join('plot_and_units', 'plot_and_units.id', '=', 'bills.plot_and_unit_id')
-            ->whereIn('plot_and_units.road_id', $roadIds)
+            ->whereIn('plot_and_units.id', $plotIds)
             ->whereBetween('bills.billing_month', [$firstMonthKey, $currentMonthKey])
             ->select('bills.billing_month')
             ->selectRaw('SUM(bills.net_amount) as target_amount')
@@ -62,7 +63,7 @@ class CollectorController extends Controller
         $paymentsByMonth = DB::table('payments')
             ->join('bills', 'bills.id', '=', 'payments.bill_id')
             ->join('plot_and_units', 'plot_and_units.id', '=', 'bills.plot_and_unit_id')
-            ->whereIn('plot_and_units.road_id', $roadIds)
+            ->whereIn('plot_and_units.id', $plotIds)
             ->whereBetween('bills.billing_month', [$firstMonthKey, $currentMonthKey])
             ->whereDate('payments.payment_date', '<=', now()->toDateString())
             ->select('bills.billing_month')
@@ -123,9 +124,7 @@ class CollectorController extends Controller
         $request->validate(['month' => ['nullable', 'date_format:Y-m']]);
 
         $query = Payment::with(['bill.plotAndUnit.road', 'collector'])
-            ->whereHas('bill.plotAndUnit.road', function ($query) use ($collector) {
-                $query->where('collector_id', $collector->id);
-            });
+            ->whereHas('bill.plotAndUnit', fn ($query) => $query->whereIn('id', $plotIds));
 
         if ($request->filled('month')) {
             [$year, $month] = explode('-', $request->input('month'));
@@ -192,29 +191,53 @@ class CollectorController extends Controller
 
     public function assignRoad($id)
     {
-        $collector = User::findOrFail($id);
-        $roads = Road::all();
-        return view('admin.collectors.assign_road', compact('collector', 'roads'));
+        $collector = User::where('role', 'collector')->findOrFail($id);
+        $roads = Road::with('collectors')->orderBy('number')->get();
+        $assignedRoadIds = $collector->assignedRoads()->pluck('roads.id')->all();
+
+        $plots = PlotAndUnit::with(['road', 'collectors'])->orderBy('road_id')->orderBy('holding_no')->orderBy('flat_no')->get();
+        $assignedPlotIds = $collector->assignedPlots()->pluck('plot_and_units.id')->all();
+        $holdings = $plots->groupBy(fn ($plot) => $plot->holdingAssignmentKey())->values();
+
+        return view('admin.collectors.assign_road', compact('collector', 'roads', 'assignedRoadIds', 'holdings', 'assignedPlotIds'));
     }
 
     public function updateRoad($id, Request $request)
     {
-        $collector = User::findOrFail($id);
+        $collector = User::where('role', 'collector')->findOrFail($id);
 
-        Road::where('collector_id', $collector->id)
-            ->update(['collector_id' => null]);
+        $validated = $request->validate([
+            'roads' => ['nullable', 'array'],
+            'roads.*' => ['integer', 'distinct', 'exists:roads,id'],
+            'plots' => ['nullable', 'array'],
+            'plots.*' => ['integer', 'distinct', 'exists:plot_and_units,id'],
+            'plot_assignments_present' => ['nullable', 'in:1'],
+        ]);
 
-        if ($request->filled('roads')) {
-            Road::whereIn('id', $request->roads)
-                ->where(function ($query) use ($collector) {
-                    $query->whereNull('collector_id')->orWhere('collector_id', $collector->id);
-                })
-                ->update(['collector_id' => $collector->id]);
-        }
+        $roadIds = array_map('intval', $validated['roads'] ?? []);
+        $previousRoadIds = $collector->assignedRoads()->pluck('roads.id')->map(fn ($roadId) => (int) $roadId)->all();
+        $affectedRoadIds = array_values(array_unique(array_merge($previousRoadIds, $roadIds)));
+
+        DB::transaction(function () use ($collector, $roadIds, $affectedRoadIds, $validated) {
+            if (isset($validated['plot_assignments_present'])) {
+                $collector->assignedPlots()->sync(PlotAndUnit::expandHoldingAssignments($validated['plots'] ?? []));
+            }
+            $collector->assignedRoads()->sync($roadIds);
+
+            // Keep the old single-collector column as the first-assignment compatibility value.
+            foreach ($affectedRoadIds as $roadId) {
+                $primaryCollectorId = DB::table('collector_road')
+                    ->where('road_id', $roadId)
+                    ->orderBy('collector_id')
+                    ->value('collector_id');
+
+                Road::whereKey($roadId)->update(['collector_id' => $primaryCollectorId]);
+            }
+        });
 
         return redirect()
             ->route('admin.collectors.index')
-            ->with('success', 'Roads assigned successfully.');
+            ->with('success', 'Roads and holdings assigned successfully.');
     }
-    
+
 }

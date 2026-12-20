@@ -6,7 +6,7 @@
         <div class="card-head">
             <div>
                 <h3 class="mb-1">Collector Details</h3>
-                <span class="hint">Personal information and assigned roads</span>
+                <span class="hint">Personal information and assignments</span>
             </div>
             <a href="{{ route('admin.collectors.index') }}" class="btn btn-ghost btn-sm">Back to Collectors</a>
         </div>
@@ -34,6 +34,16 @@
                     <span class="badge neutral">Road {{ ctype_digit((string) $road->number) ? str_pad((string) $road->number, 2, '0', STR_PAD_LEFT) : $road->number }}</span>
                     @empty
                     <span class="hint">No roads are currently assigned.</span>
+                    @endforelse
+                </div>
+            </div>
+            <div class="col-12">
+                <div class="hint small mb-1">Individual Holdings</div>
+                <div class="d-flex flex-wrap gap-2">
+                    @forelse($collector->assignedPlots as $plot)
+                    <span class="badge neutral">Road {{ $plot->road?->number ?? '—' }} · Holding {{ $plot->holding_no }} · Flat {{ $plot->flat_no ?: '—' }}</span>
+                    @empty
+                    <span class="hint">No individual holdings assigned.</span>
                     @endforelse
                 </div>
             </div>

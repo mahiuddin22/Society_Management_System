@@ -35,17 +35,15 @@ class HomeController extends Controller
         $monthStart = now()->startOfMonth();
         $monthKey = $monthStart->format('Y-m');
         $isCollector = auth()->user()?->role === 'collector';
-        $assignedRoadIds = $isCollector
-            ? Road::where('collector_id', auth()->id())->pluck('id')
-            : collect();
+        $assignedPlotIds = $isCollector ? PlotAndUnit::forCollector(auth()->id())->pluck('id') : collect();
 
         $billQuery = Bill::query();
         $paymentQuery = Payment::query();
         $plotQuery = PlotAndUnit::query();
         if ($isCollector) {
-            $billQuery->whereHas('plotAndUnit', fn ($query) => $query->whereIn('road_id', $assignedRoadIds));
-            $paymentQuery->whereHas('bill.plotAndUnit', fn ($query) => $query->whereIn('road_id', $assignedRoadIds));
-            $plotQuery->whereIn('road_id', $assignedRoadIds);
+            $billQuery->whereHas('plotAndUnit', fn ($query) => $query->whereIn('id', $assignedPlotIds));
+            $paymentQuery->whereHas('bill.plotAndUnit', fn ($query) => $query->whereIn('id', $assignedPlotIds));
+            $plotQuery->whereIn('id', $assignedPlotIds);
         }
 
         $stats = [
@@ -206,13 +204,13 @@ class HomeController extends Controller
         $role = auth()->user()?->role;
         $isCollector = $role === 'collector';
         $isMember = $role === 'member';
-        $assignedRoadIds = $isCollector ? Road::where('collector_id', auth()->id())->pluck('id') : collect();
+        $assignedPlotIds = $isCollector ? PlotAndUnit::forCollector(auth()->id())->pluck('id') : collect();
         $memberPlotIds = $isMember
             ? PlotAndUnit::where('unique_id', auth()->user()->uid)->pluck('id')
             : collect();
 
         $billMonths = Bill::query()
-            ->when($isCollector, fn ($query) => $query->whereHas('plotAndUnit', fn ($plotQuery) => $plotQuery->whereIn('road_id', $assignedRoadIds)))
+            ->when($isCollector, fn ($query) => $query->whereHas('plotAndUnit', fn ($plotQuery) => $plotQuery->whereIn('id', $assignedPlotIds)))
             ->when($isMember, fn ($query) => $query->whereHas('plotAndUnit', fn ($plotQuery) => $plotQuery->whereIn('id', $memberPlotIds)))
             ->whereNotNull('billing_month')
             ->select('billing_month')
@@ -242,7 +240,7 @@ class HomeController extends Controller
         }
 
         $payments = Payment::with('bill.plotAndUnit')
-            ->when($isCollector, fn ($query) => $query->whereHas('bill.plotAndUnit', fn ($plotQuery) => $plotQuery->whereIn('road_id', $assignedRoadIds)))
+            ->when($isCollector, fn ($query) => $query->whereHas('bill.plotAndUnit', fn ($plotQuery) => $plotQuery->whereIn('id', $assignedPlotIds)))
             ->when($isMember, fn ($query) => $query->whereHas('bill.plotAndUnit', fn ($plotQuery) => $plotQuery->whereIn('id', $memberPlotIds)))
             ->latest()->when($limit !== null, fn ($query) => $query->take($limit))->get();
         foreach ($payments as $payment) {
@@ -262,7 +260,7 @@ class HomeController extends Controller
 
         if (! $isMember) {
             $bulkPlotBatches = PlotAndUnit::whereNotNull('import_batch_id')
-                ->when($isCollector, fn ($query) => $query->whereIn('road_id', $assignedRoadIds))
+                ->when($isCollector, fn ($query) => $query->whereIn('id', $assignedPlotIds))
                 ->select('import_batch_id')
                 ->selectRaw('MAX(created_at) as latest_created_at, COUNT(*) as plot_count')
                 ->groupBy('import_batch_id')
@@ -285,7 +283,7 @@ class HomeController extends Controller
             }
 
             $newPlots = PlotAndUnit::whereNull('import_batch_id')
-                ->when($isCollector, fn ($query) => $query->whereIn('road_id', $assignedRoadIds))
+                ->when($isCollector, fn ($query) => $query->whereIn('id', $assignedPlotIds))
                 ->latest()->when($limit !== null, fn ($query) => $query->take($limit))->get();
             foreach ($newPlots as $plot) {
                 $items->push([
@@ -320,25 +318,25 @@ class HomeController extends Controller
 
         $isCollector = auth()->user()?->role === 'collector';
         $isMember = auth()->user()?->role === 'member';
-        $assignedRoadIds = $isCollector ? Road::where('collector_id', auth()->id())->pluck('id') : collect();
+        $assignedPlotIds = $isCollector ? PlotAndUnit::forCollector(auth()->id())->pluck('id') : collect();
         $memberPlotIds = $isMember
             ? PlotAndUnit::where('unique_id', auth()->user()->uid)->pluck('id')
             : collect();
         $exists = match ($data['type']) {
             'bill_month' => Bill::where('billing_month', $data['id'])
-                ->when($isCollector, fn ($query) => $query->whereHas('plotAndUnit', fn ($plotQuery) => $plotQuery->whereIn('road_id', $assignedRoadIds)))
+                ->when($isCollector, fn ($query) => $query->whereHas('plotAndUnit', fn ($plotQuery) => $plotQuery->whereIn('id', $assignedPlotIds)))
                 ->when($isMember, fn ($query) => $query->whereHas('plotAndUnit', fn ($plotQuery) => $plotQuery->whereIn('id', $memberPlotIds)))
                 ->exists(),
             'collection' => Payment::whereKey($data['id'])
-                ->when($isCollector, fn ($query) => $query->whereHas('bill.plotAndUnit', fn ($plotQuery) => $plotQuery->whereIn('road_id', $assignedRoadIds)))
+                ->when($isCollector, fn ($query) => $query->whereHas('bill.plotAndUnit', fn ($plotQuery) => $plotQuery->whereIn('id', $assignedPlotIds)))
                 ->when($isMember, fn ($query) => $query->whereHas('bill.plotAndUnit', fn ($plotQuery) => $plotQuery->whereIn('id', $memberPlotIds)))
                 ->exists(),
             'plot' => PlotAndUnit::whereKey($data['id'])
-                ->when($isCollector, fn ($query) => $query->whereIn('road_id', $assignedRoadIds))
+                ->when($isCollector, fn ($query) => $query->whereIn('id', $assignedPlotIds))
                 ->when($isMember, fn ($query) => $query->whereRaw('1 = 0'))
                 ->exists(),
             'bulk_plot' => PlotAndUnit::where('import_batch_id', $data['id'])
-                ->when($isCollector, fn ($query) => $query->whereIn('road_id', $assignedRoadIds))
+                ->when($isCollector, fn ($query) => $query->whereIn('id', $assignedPlotIds))
                 ->when($isMember, fn ($query) => $query->whereRaw('1 = 0'))
                 ->exists(),
         };

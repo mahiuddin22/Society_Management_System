@@ -45,13 +45,15 @@
                     @else
                     <span class="hint">No roads assigned</span>
                     @endif
+                    <div class="hint mt-3" style="font-size:11px; font-weight:600;">INDIVIDUAL HOLDINGS</div>
+                    <span>{{ $user->assignedPlots->count() }} assigned</span>
                 </div>
             </div>
 
             <footer style="display:flex; align-items:center; gap:8px; padding-top:16px; border-top:1px solid var(--line); margin-top:20px;">
                 @if(hasPermission('collectors', 'assign'))
                 <a href="{{ route('admin.collectors.assign.road', $user->id) }}" target="_blank" class="btn btn-primary btn-sm flex-fill">
-                    <i class="bi bi-signpost-2 me-1"></i>Assign Road
+                    <i class="bi bi-signpost-2 me-1"></i>Assign Roads / Holdings
                 </a>
                 @endif
                 <a href="{{ route('admin.collectors.payment-history', $user->id) }}" class="btn btn-ghost btn-sm flex-fill" style="padding:10px 14px; border:1px solid var(--forest-200); border-radius:var(--radius-m); color:var(--forest-800); font-weight:600; background:var(--paper-50, #fff); box-shadow:0 2px 5px rgba(30,50,35,.06);">

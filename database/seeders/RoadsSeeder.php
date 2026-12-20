@@ -186,5 +186,14 @@ class RoadsSeeder extends Seeder
                 'updated_at' => null,
             ],
         ]);
+
+        DB::table('roads')->whereNotNull('collector_id')->get(['id', 'collector_id'])->each(function ($road) {
+            DB::table('collector_road')->insertOrIgnore([
+                'road_id' => $road->id,
+                'collector_id' => $road->collector_id,
+                'created_at' => now(),
+                'updated_at' => now(),
+            ]);
+        });
     }
 }

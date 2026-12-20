@@ -5,6 +5,7 @@ namespace App\Http\Controllers;
 use App\Jobs\SendBillSmsJob;
 use App\Models\Bill;
 use App\Models\PlotType;
+use App\Models\PlotAndUnit;
 use App\Models\Road;
 use App\Services\BillingService;
 use Carbon\Carbon;
@@ -25,8 +26,8 @@ class BillController extends Controller
         $query = Bill::with(['plotAndUnit.road', 'plotAndUnit.plotType', 'plotAndUnit.user', 'payments'])->latest('billing_month');
 
         if (Auth::user()->role !== 'admin') {
-            $roadIds = Road::where('collector_id', Auth::id())->pluck('id');
-            $query->whereHas('plotAndUnit', fn ($q) => $q->whereIn('road_id', $roadIds));
+            $plotIds = PlotAndUnit::forCollector(Auth::id())->select('id');
+            $query->whereHas('plotAndUnit', fn ($q) => $q->whereIn('id', $plotIds));
         }
 
         // 1. Billing Month Filter (Year + Month: e.g. '2026-09')
@@ -75,7 +76,7 @@ class BillController extends Controller
         $statsQuery = Bill::where('billing_month', $currentMonth);
 
         if (Auth::user()->role !== 'admin') {
-            $statsQuery->whereHas('plotAndUnit', fn ($q) => $q->whereIn('road_id', $roadIds));
+            $statsQuery->whereHas('plotAndUnit', fn ($q) => $q->whereIn('id', $plotIds));
         }
 
         // Road filter metrics-e o apply korte chaile:
@@ -92,7 +93,7 @@ class BillController extends Controller
             'unpaid_count' => (clone $statsQuery)->whereIn('status', ['Unpaid', 'Partial'])->count(),
         ];
 
-        $roads = Road::when(Auth::user()->role !== 'admin', fn ($q) => $q->where('collector_id', Auth::id()))
+        $roads = Road::when(Auth::user()->role !== 'admin', fn ($q) => $q->whereIn('id', PlotAndUnit::forCollector(Auth::id())->select('road_id')))
             ->orderBy('number')->get();
         $plotTypes = PlotType::where('status', 'Active')->get();
 
@@ -134,9 +135,7 @@ class BillController extends Controller
 
     public function pay(Request $request, Bill $bill)
     {
-        if (Auth::user()->role !== 'admin' && ! Road::where('collector_id', Auth::id())
-            ->whereHas('plotAndUnits', fn ($q) => $q->whereKey($bill->plot_and_unit_id))
-            ->exists()) {
+        if (Auth::user()->role !== 'admin' && ! PlotAndUnit::forCollector(Auth::id())->whereKey($bill->plot_and_unit_id)->exists()) {
             abort(403);
         }
 

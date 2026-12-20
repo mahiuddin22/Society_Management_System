@@ -25,9 +25,7 @@ class PlotAndUnitController extends Controller
         $query = PlotAndUnit::with(['road', 'plotType', 'user'])->orderByDesc('id');
 
         if (auth()->user()?->role === 'collector') {
-            $query->whereHas('road', function ($roadQuery) {
-                $roadQuery->where('collector_id', auth()->id());
-            });
+            $query->forCollector(auth()->id());
         }
 
         // 1. Keyword Search: Holding No, Contact Name, Phone, or UID
@@ -70,7 +68,7 @@ class PlotAndUnitController extends Controller
         $plotTypes = PlotType::withCount('plotAndUnits')->get();
         $roadsQuery = Road::orderBy('number');
         if (auth()->user()?->role === 'collector') {
-            $roadsQuery->where('collector_id', auth()->id());
+            $roadsQuery->whereIn('id', PlotAndUnit::forCollector(auth()->id())->select('road_id'));
         }
         $roads = $roadsQuery->get();
 
@@ -249,9 +247,7 @@ class PlotAndUnitController extends Controller
     {
         $plotAndUnit = PlotAndUnit::with(['road', 'plotType'])
             ->when(auth()->user()?->role === 'collector', function ($query) {
-                $query->whereHas('road', function ($roadQuery) {
-                    $roadQuery->where('collector_id', auth()->id());
-                });
+                $query->forCollector(auth()->id());
             })
             ->findOrFail($id);
         return view('admin.plot_and_units.view', compact('plotAndUnit'));

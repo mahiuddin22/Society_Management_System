@@ -66,7 +66,7 @@
     .road-option-assigned {
         border-color: #dc3545;
         background-color: #fff1f2;
-        cursor: not-allowed;
+        cursor: pointer;
     }
 
     .road-option-assigned:hover {
@@ -85,9 +85,9 @@
 </style>
 <div class="card shadow-sm border-0">
     <div class="card-header bg-white p-3 p-md-4">
-        <h5 class="mb-1 fw-semibold">Assign Roads to Collector</h5>
+        <h5 class="mb-1 fw-semibold">Assign Roads and Holdings to Collector</h5>
         <small class="text-muted">
-            Select the roads assigned to {{ $collector->name }}
+            Select roads to view their holdings for {{ $collector->name }}
         </small>
     </div>
 
@@ -98,15 +98,17 @@
             @csrf
             @method('PUT')
 
+            <h6 class="mb-3">Roads</h6>
             <div class="row g-3">
 
                 @foreach($roads as $road)
-                @php($assignedToOtherCollector = $road->collector_id && $road->collector_id != $collector->id)
+                @php($alreadyAssigned = in_array($road->id, $assignedRoadIds))
+                @php($otherCollectorCount = $road->collectors->where('id', '!=', $collector->id)->count())
                 <div class="col-md-6 col-lg-4">
-                    <label for="road{{ $road->id }}" class="road-option {{ $assignedToOtherCollector ? 'road-option-assigned' : '' }}">
+                    <label for="road{{ $road->id }}" class="road-option {{ $otherCollectorCount ? 'road-option-assigned' : '' }}">
 
                         <input class="form-check-input road-checkbox" type="checkbox" name="roads[]" value="{{ $road->id }}"
-                            id="road{{ $road->id }}" {{ $road->collector_id == $collector->id ? 'checked' : '' }} {{ $assignedToOtherCollector ? 'disabled' : '' }}>
+                            id="road{{ $road->id }}" {{ $alreadyAssigned ? 'checked' : '' }}>
 
                         <span class="road-icon">
                             <i class="bi bi-signpost-2"></i>
@@ -116,8 +118,8 @@
                             Road-{{ $road->number }}
                         </span>
 
-                        @if($assignedToOtherCollector)
-                        <span class="badge text-bg-danger ms-auto">Assigned</span>
+                        @if($otherCollectorCount)
+                        <span class="badge text-bg-info ms-auto">Also assigned to {{ $otherCollectorCount }}</span>
                         @endif
 
                     </label>
@@ -126,9 +128,67 @@
 
             </div>
 
+            <div class="border-top mt-4 pt-4">
+                <h6>Individual holdings</h6>
+                <p class="text-muted">Select a road to show its holdings. A road includes all its holdings. Selecting a holding includes all its flats on that road.</p>
+                <input type="hidden" name="plot_assignments_present" value="1">
+                <input type="search" id="holding-search" class="form-control mb-3" placeholder="Search road, holding, flat or name">
+                <p id="holding-empty" class="text-muted" role="status">Select a road to view its holdings.</p>
+                <div class="row g-2" id="holding-options" style="max-height: 420px; overflow-y: auto;">
+                    @foreach($holdings as $units)
+                    @php($plot = $units->first())
+                    @php($searchText = implode(' ', [$plot->road?->number, $plot->holding_no, $units->pluck('flat_no')->implode(' '), $units->pluck('name')->implode(' ')]))
+                    <div class="col-md-6 col-lg-4 holding-item" data-road-id="{{ $plot->road_id }}" data-search="{{ $searchText }}">
+                        <label class="road-option">
+                            <input type="checkbox" class="form-check-input road-checkbox" name="plots[]" value="{{ $plot->id }}"
+                                {{ $units->pluck('id')->intersect($assignedPlotIds)->isNotEmpty() ? 'checked' : '' }}>
+                            <span>
+                                <strong>Road {{ $plot->road?->number ?? '—' }} · Holding {{ $plot->holding_no ?: '—' }}</strong>
+                                <small class="d-block text-muted">{{ $units->count() }} record(s) · Flats {{ $units->pluck('flat_no')->filter()->unique()->implode(', ') ?: '—' }}</small>
+                                @if($units->contains(fn ($unit) => $unit->collectors->where('id', '!=', $collector->id)->isNotEmpty()))
+                                <small class="text-info">Assigned to other collectors</small>
+                                @endif
+                            </span>
+                        </label>
+                    </div>
+                    @endforeach
+                </div>
+            </div>
+            <script>
+                (function () {
+                    const roads = Array.from(document.querySelectorAll('input[name="roads[]"]'));
+                    const holdings = Array.from(document.querySelectorAll('.holding-item'));
+                    const search = document.getElementById('holding-search');
+                    const empty = document.getElementById('holding-empty');
+
+                    function updateHoldings() {
+                        const selected = new Set(roads.filter(road => road.checked).map(road => road.value));
+                        const term = search.value.trim().toLowerCase();
+                        let visible = 0;
+
+                        holdings.forEach(function (item) {
+                            const show = selected.has(item.dataset.roadId)
+                                && item.dataset.search.toLowerCase().includes(term);
+                            item.hidden = !show;
+                            item.style.display = show ? '' : 'none';
+                            if (show) visible++;
+                        });
+
+                        empty.hidden = visible > 0;
+                        empty.textContent = selected.size === 0
+                            ? 'Select a road to view its holdings.'
+                            : 'No holdings found for the selected roads and search.';
+                    }
+
+                    roads.forEach(road => road.addEventListener('change', updateHoldings));
+                    search.addEventListener('input', updateHoldings);
+                    updateHoldings();
+                })();
+            </script>
+
             <div class="border-top mt-4 pt-4 d-flex justify-content-end gap-1">
                 <a href="{{ route('admin.collectors.index') }}" class="btn btn-secondary ms-2 px-4">Cancel</a>
-                <button type="submit" class="btn btn-primary px-4"><i class="bi bi-check-lg me-1"></i>Assign Roads</button>
+                <button type="submit" class="btn btn-primary px-4"><i class="bi bi-check-lg me-1"></i>Save Assignments</button>
             </div>
 
         </form>

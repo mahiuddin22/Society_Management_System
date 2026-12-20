@@ -48,8 +48,15 @@ class User extends Authenticatable
         'password' => 'hashed',
     ];
 
+    public function assignedPlots()
+    {
+        return $this->belongsToMany(PlotAndUnit::class, 'collector_plot', 'collector_id', 'plot_and_unit_id')
+            ->withTimestamps();
+    }
+
     public function assignedRoads()
     {
-        return $this->hasMany(Road::class, 'collector_id');
+        return $this->belongsToMany(Road::class, 'collector_road', 'collector_id', 'road_id')
+            ->withTimestamps();
     }
 }

@@ -152,7 +152,7 @@ class MissingFlatController extends Controller
         $query = PlotAndUnit::query();
 
         if (auth()->user()?->role === 'collector') {
-            $query->whereHas('road', fn ($roadQuery) => $roadQuery->where('collector_id', auth()->id()));
+            $query->forCollector(auth()->id());
         }
 
         return $query;

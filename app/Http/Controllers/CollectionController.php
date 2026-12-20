@@ -21,9 +21,7 @@ class CollectionController extends Controller
         $data = PlotAndUnit::with('user')->orderBy('id', 'desc');
 
         if (auth()->user()->role == 'collector') {
-            $roadIds = Road::where('collector_id', auth()->id())->pluck('id');
-
-            $data->whereIn('road', $roadIds);
+            $data->forCollector(auth()->id());
         }
 
         if (!empty($filter_data)) {
