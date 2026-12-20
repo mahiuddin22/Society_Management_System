@@ -46,7 +46,7 @@
                     <span class="hint">No roads assigned</span>
                     @endif
                     <div class="hint mt-3" style="font-size:11px; font-weight:600;">INDIVIDUAL HOLDINGS</div>
-                    <span>{{ $user->assignedPlots->count() }} assigned</span>
+                    <span>{{ $user->assignedPlots->unique(fn ($plot) => $plot->holdingAssignmentKey())->count() }} holdings assigned</span>
                 </div>
             </div>
 

@@ -2,6 +2,7 @@
 
 namespace App\Services;
 
+use App\Jobs\SendPaymentConfirmationSms;
 use App\Models\Bill;
 use App\Models\Payment;
 use App\Models\PlotAndUnit;
@@ -136,6 +137,8 @@ class BillingService
                 $bill->status = 'Partial';
             }
             $bill->save();
+
+            SendPaymentConfirmationSms::dispatch($payment->id)->afterCommit();
 
             return $payment;
         });

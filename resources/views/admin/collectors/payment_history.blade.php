@@ -21,11 +21,11 @@
             </div>
             <div class="col-12 col-md-4">
                 <div class="hint small mb-1">Email</div>
-                <div class="fw-semibold">{{ $collector->email ?: '—' }}</div>
+                <div class="fw-semibold">{{ $collector->email ?: 'â€”' }}</div>
             </div>
             <div class="col-12 col-md-4">
                 <div class="hint small mb-1">Phone</div>
-                <div class="fw-semibold">{{ $collector->phone ?: '—' }}</div>
+                <div class="fw-semibold">{{ $collector->phone ?: 'â€”' }}</div>
             </div>
             <div class="col-12 col-md-8">
                 <div class="hint small mb-1">Assigned Roads</div>
@@ -38,14 +38,34 @@
                 </div>
             </div>
             <div class="col-12">
-                <div class="hint small mb-1">Individual Holdings</div>
-                <div class="d-flex flex-wrap gap-2">
-                    @forelse($collector->assignedPlots as $plot)
-                    <span class="badge neutral">Road {{ $plot->road?->number ?? '�' }} � Holding {{ $plot->holding_no }} � Flat {{ $plot->flat_no ?: '�' }}</span>
-                    @empty
-                    <span class="hint">No individual holdings assigned.</span>
-                    @endforelse
-                </div>
+                <div class="hint small mb-2">Individual Holdings</div>
+                @forelse($collector->assignedPlots->groupBy('road_id') as $roadPlots)
+                    @php($road = $roadPlots->first()->road)
+                    <div class="border rounded p-3 mb-3">
+                        <div class="fw-semibold mb-2"><i class="bi bi-signpost-2" aria-hidden="true"></i> Road {{ $road?->number ?? 'Not specified' }}</div>
+                        <div class="row g-2 ms-2">
+                            @foreach($roadPlots->groupBy(fn ($plot) => $plot->holdingAssignmentKey()) as $units)
+                                <div class="col-12 col-md-6 col-lg-4">
+                                    <div class="border rounded p-2 h-100">
+                                        <div class="fw-semibold">Holding {{ $units->first()->holding_no ?: 'Not specified' }}</div>
+                                        <div class="mt-2">
+                                            <span class="hint small"><i class="bi bi-layers" aria-hidden="true"></i> Flats</span>
+                                            <div class="d-flex flex-wrap gap-1 mt-1">
+                                                @forelse($units->map(fn ($unit) => $unit->flat_no ?: $unit->flat_numbers)->filter()->unique() as $flat)
+                                                    <span class="badge neutral">Flat {{ $flat }}</span>
+                                                @empty
+                                                    <span class="hint small">No flat number specified.</span>
+                                                @endforelse
+                                            </div>
+                                        </div>
+                                    </div>
+                                </div>
+                            @endforeach
+                        </div>
+                    </div>
+                @empty
+                    <div class="hint">No individual holdings assigned.</div>
+                @endforelse
             </div>
         </div>
     </div>
@@ -54,7 +74,7 @@
         <div class="card-head">
             <div>
                 <h3 class="mb-1">12-Month Collection Performance</h3>
-                <span class="hint">{{ $performanceMonths->first()['label'] }} – {{ $performanceMonths->last()['label'] }} · Payments are credited to the month of the bill, including later payments.</span>
+                <span class="hint">{{ $performanceMonths->first()['label'] }} â€“ {{ $performanceMonths->last()['label'] }} Â· Payments are credited to the month of the bill, including later payments.</span>
             </div>
         </div>
 
@@ -62,21 +82,21 @@
             <div class="col-12 col-md-3">
                 <div class="stat-card h-100">
                     <div class="label">Total Target</div>
-                    <div class="value"><span class="sym">৳</span>{{ number_format($performanceSummary['target'], 2) }}</div>
+                    <div class="value"><span class="sym">à§³</span>{{ number_format($performanceSummary['target'], 2) }}</div>
                     <div class="delta">Across the last 12 billing months</div>
                 </div>
             </div>
             <div class="col-12 col-md-3">
                 <div class="stat-card gold h-100">
                     <div class="label">Collected</div>
-                    <div class="value"><span class="sym">৳</span>{{ number_format($performanceSummary['collected'], 2) }}</div>
+                    <div class="value"><span class="sym">à§³</span>{{ number_format($performanceSummary['collected'], 2) }}</div>
                     <div class="delta">Payments against those monthly bills</div>
                 </div>
             </div>
             <div class="col-12 col-md-3">
                 <div class="stat-card due h-100">
                     <div class="label">Remaining Due</div>
-                    <div class="value"><span class="sym">৳</span>{{ number_format($performanceSummary['due'], 2) }}</div>
+                    <div class="value"><span class="sym">à§³</span>{{ number_format($performanceSummary['due'], 2) }}</div>
                     <div class="delta">Uncollected from the 12-month target</div>
                 </div>
             </div>
@@ -107,9 +127,9 @@
                     @foreach($performanceMonths as $month)
                     <tr>
                         <td>{{ $month['label'] }}</td>
-                        <td>৳{{ number_format($month['target'], 2) }}</td>
-                        <td>৳{{ number_format($month['collected'], 2) }}</td>
-                        <td>৳{{ number_format($month['due'], 2) }}</td>
+                        <td>à§³{{ number_format($month['target'], 2) }}</td>
+                        <td>à§³{{ number_format($month['collected'], 2) }}</td>
+                        <td>à§³{{ number_format($month['due'], 2) }}</td>
                         <td>
                             @if($month['target'] > 0)
                             <div class="d-flex align-items-center gap-2">
@@ -119,7 +139,7 @@
                                 </div>
                             </div>
                             @else
-                            <span class="hint">—</span>
+                            <span class="hint">â€”</span>
                             @endif
                         </td>
                         <td>{{ $month['completion_status'] }}</td>
@@ -134,7 +154,7 @@
         <div class="card-head flex-wrap gap-2">
             <div>
                 <h3 class="mb-1">Payment History</h3>
-                <span class="hint">{{ $payments->total() }} records · Total collected ৳{{ number_format((float) $totalAmount, 2) }}</span>
+                <span class="hint">{{ $payments->total() }} records Â· Total collected à§³{{ number_format((float) $totalAmount, 2) }}</span>
             </div>
             <form method="GET" action="{{ route('admin.collectors.payment-history', $collector->id) }}" class="d-flex align-items-end flex-wrap gap-2">
                 <div>
@@ -168,19 +188,19 @@
                     @forelse($payments as $payment)
                     <tr>
                         <td>{{ $payments->firstItem() + $loop->index }}</td>
-                        <td>{{ $payment->payment_date?->format('Y-m-d') ?? '—' }}</td>
-                        <td>{{ $payment->payment_number ?? '—' }}</td>
-                        <td>{{ $payment->bill?->bill_number ?? '—' }}</td>
-                        <td>{{ $payment->bill?->plotAndUnit?->holding_no ?? '—' }}</td>
-                        <td>{{ $payment->bill?->plotAndUnit?->name ?? '—' }}</td>
-                        <td>{{ $payment->bill?->plotAndUnit?->road?->number ? (ctype_digit((string) $payment->bill->plotAndUnit->road->number) ? str_pad((string) $payment->bill->plotAndUnit->road->number, 2, '0', STR_PAD_LEFT) : $payment->bill->plotAndUnit->road->number) : '—' }}</td>
-                        <td>{{ $payment->method ?? '—' }}</td>
-                        <td>{{ $payment->transaction_ref ?: '—' }}</td>
-                        <td>{{ $payment->collector?->name ?? '—' }}</td>
-                        <td>৳{{ number_format((float) $payment->amount, 2) }}</td>
+                        <td>{{ $payment->payment_date?->format('Y-m-d') ?? 'â€”' }}</td>
+                        <td>{{ $payment->payment_number ?? 'â€”' }}</td>
+                        <td>{{ $payment->bill?->bill_number ?? 'â€”' }}</td>
+                        <td>{{ $payment->bill?->plotAndUnit?->holding_no ?? 'â€”' }}</td>
+                        <td>{{ $payment->bill?->plotAndUnit?->name ?? 'â€”' }}</td>
+                        <td>{{ $payment->bill?->plotAndUnit?->road?->number ? (ctype_digit((string) $payment->bill->plotAndUnit->road->number) ? str_pad((string) $payment->bill->plotAndUnit->road->number, 2, '0', STR_PAD_LEFT) : $payment->bill->plotAndUnit->road->number) : 'â€”' }}</td>
+                        <td>{{ $payment->method ?? 'â€”' }}</td>
+                        <td>{{ $payment->transaction_ref ?: 'â€”' }}</td>
+                        <td>{{ $payment->collector?->name ?? 'â€”' }}</td>
+                        <td>à§³{{ number_format((float) $payment->amount, 2) }}</td>
                     </tr>
                     @empty
-                    <tr><td colspan="11" class="text-center py-4">No payment records found for the collector’s assigned roads.</td></tr>
+                    <tr><td colspan="11" class="text-center py-4">No payment records found for the collectorâ€™s assigned roads.</td></tr>
                     @endforelse
                 </tbody>
             </table>

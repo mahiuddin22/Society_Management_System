@@ -33,7 +33,7 @@ class CollectorController extends Controller
 
     public function paymentHistory($id)
     {
-        $collector = User::with(['assignedPlots', 'assignedRoads' => function ($query) {
+        $collector = User::with(['assignedPlots.road', 'assignedRoads' => function ($query) {
             $query->orderBy('number');
         }])->where('role', 'collector')->findOrFail($id);
 
@@ -220,7 +220,17 @@ class CollectorController extends Controller
 
         DB::transaction(function () use ($collector, $roadIds, $affectedRoadIds, $validated) {
             if (isset($validated['plot_assignments_present'])) {
-                $collector->assignedPlots()->sync(PlotAndUnit::expandHoldingAssignments($validated['plots'] ?? []));
+                $plotIds = PlotAndUnit::expandHoldingAssignments($validated['plots'] ?? []);
+                // Serialize assignments for the same holding, including all its flats.
+                PlotAndUnit::whereKey($plotIds)->orderBy('id')->lockForUpdate()->get(['id']);
+                $conflict = DB::table('collector_plot')->whereIn('plot_and_unit_id', $plotIds)
+                    ->where('collector_id', '<>', $collector->id)->exists();
+                if ($conflict) {
+                    throw \Illuminate\Validation\ValidationException::withMessages([
+                        'plots' => 'One or more holdings are already assigned to another collector.',
+                    ]);
+                }
+                $collector->assignedPlots()->sync($plotIds);
             }
             $collector->assignedRoads()->sync($roadIds);
 

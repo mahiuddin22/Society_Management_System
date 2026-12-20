@@ -130,22 +130,27 @@
 
             <div class="border-top mt-4 pt-4">
                 <h6>Individual holdings</h6>
-                <p class="text-muted">Select a road to show its holdings. A road includes all its holdings. Selecting a holding includes all its flats on that road.</p>
+                <p class="text-muted">Select a road to show its holdings. A road includes all its holdings. Each holding can be assigned to one collector. Roads can be shared.</p>
+                @error('plots')
+                <div class="alert alert-danger">{{ $message }}</div>
+                @enderror
                 <input type="hidden" name="plot_assignments_present" value="1">
                 <input type="search" id="holding-search" class="form-control mb-3" placeholder="Search road, holding, flat or name">
                 <p id="holding-empty" class="text-muted" role="status">Select a road to view its holdings.</p>
                 <div class="row g-2" id="holding-options" style="max-height: 420px; overflow-y: auto;">
                     @foreach($holdings as $units)
                     @php($plot = $units->first())
+                    @php($otherAssigned = $units->flatMap(fn ($unit) => $unit->collectors)->where('id', '!=', $collector->id)->isNotEmpty())
                     @php($searchText = implode(' ', [$plot->road?->number, $plot->holding_no, $units->pluck('flat_no')->implode(' '), $units->pluck('name')->implode(' ')]))
                     <div class="col-md-6 col-lg-4 holding-item" data-road-id="{{ $plot->road_id }}" data-search="{{ $searchText }}">
                         <label class="road-option">
                             <input type="checkbox" class="form-check-input road-checkbox" name="plots[]" value="{{ $plot->id }}"
+                                {{ $otherAssigned ? 'disabled' : '' }}
                                 {{ $units->pluck('id')->intersect($assignedPlotIds)->isNotEmpty() ? 'checked' : '' }}>
                             <span>
                                 <strong>Road {{ $plot->road?->number ?? '—' }} · Holding {{ $plot->holding_no ?: '—' }}</strong>
                                 <small class="d-block text-muted">{{ $units->count() }} record(s) · Flats {{ $units->pluck('flat_no')->filter()->unique()->implode(', ') ?: '—' }}</small>
-                                @if($units->contains(fn ($unit) => $unit->collectors->where('id', '!=', $collector->id)->isNotEmpty()))
+                                @if($otherAssigned)
                                 <small class="text-info">Assigned to other collectors</small>
                                 @endif
                             </span>
