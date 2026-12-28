@@ -15,6 +15,7 @@ class Kernel extends ConsoleKernel
     {
         // $schedule->command('inspire')->hourly();
         $schedule->command('bills:generate-monthly')->monthlyOn(1, '00:05');
+        $schedule->call(fn () => app(\App\Services\BillingService::class)->markOverdueBills())->dailyAt('00:10');
         $schedule->command('sms:send-scheduled')->everyMinute();
     }
 

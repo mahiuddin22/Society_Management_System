@@ -68,6 +68,11 @@ class User extends Authenticatable
         });
     }
 
+    public function plotAndUnits()
+    {
+        return $this->hasMany(PlotAndUnit::class, 'user_id');
+    }
+
     public function assignedPlots()
     {
         return $this->belongsToMany(PlotAndUnit::class, 'collector_plot', 'collector_id', 'plot_and_unit_id')

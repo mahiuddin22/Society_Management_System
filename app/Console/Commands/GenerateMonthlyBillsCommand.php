@@ -15,8 +15,13 @@ class GenerateMonthlyBillsCommand extends Command
     {
         $month = $this->option('month') ?: now()->format('Y-m');
         
-        // Due date: 15th of the month
-        $dueDate = Carbon::createFromFormat('Y-m', $month)->day(15)->toDateString();
+        // Default due date: 20th of the billing month
+        $dueDate = Carbon::createFromFormat('Y-m', $month)->day(20)->toDateString();
+
+        $overdueUpdated = $billingService->markOverdueBills();
+        if ($overdueUpdated > 0) {
+            $this->info("Marked {$overdueUpdated} past-due bill(s) as Overdue.");
+        }
 
         $this->info("Initiating billing run for [{$month}] with due date [{$dueDate}]...");
 

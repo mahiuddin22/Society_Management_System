@@ -8,7 +8,7 @@ use Illuminate\Database\Eloquent\Model;
 class PlotType extends Model
 {
     use HasFactory;
-    protected $fillable = ['name','amount','status'];
+    protected $fillable = ['name', 'slug', 'description', 'fees', 'status'];
 
     public function plotAndUnits()
     {

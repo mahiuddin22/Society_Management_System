@@ -8,6 +8,9 @@ return new class extends Migration
 {
     public function up(): void
     {
+        if (\Illuminate\Support\Facades\DB::getDriverName() === 'sqlite') {
+            return;
+        }
         Schema::table('roads', function (Blueprint $table) {
             $table->dropForeign(['collector_id']);
         });

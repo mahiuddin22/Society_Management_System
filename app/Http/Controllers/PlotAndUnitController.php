@@ -12,6 +12,7 @@ use Illuminate\Support\Facades\DB;
 use App\Imports\MembersImport;
 use Illuminate\Http\Request;
 use Illuminate\Support\Str;
+use App\Models\Plot;
 use App\Models\PlotAndUnit;
 use App\Models\PlotType;
 use App\Models\Road;
@@ -39,11 +40,19 @@ class PlotAndUnitController extends Controller
             });
         }
 
-        // Road Filter (by road number from input or datalist)
+        // Road Filter (exact road match, normalizing leading zero e.g. 7 -> 07)
         if ($request->filled('road_number')) {
-            $roadNum = trim($request->road_number);
-            $query->whereHas('road', function ($q) use ($roadNum) {
-                $q->where('number', 'LIKE', "%{$roadNum}%");
+            $roadNum = trim((string) preg_replace('/^road\s*/i', '', trim($request->road_number)));
+            $candidates = [strtolower($roadNum)];
+            if (ctype_digit($roadNum)) {
+                $unpadded = ltrim($roadNum, '0') ?: '0';
+                $candidates[] = $unpadded;
+                $candidates[] = str_pad($unpadded, 2, '0', STR_PAD_LEFT);
+            }
+            $candidates = array_values(array_unique($candidates));
+
+            $query->whereHas('road', function ($q) use ($candidates) {
+                $q->whereIn(DB::raw('LOWER(TRIM(number))'), $candidates);
             });
         }
 
@@ -62,6 +71,23 @@ class PlotAndUnitController extends Controller
             $query->where('status', $request->status);
         }
 
+        // 6. Custom Rate Filter
+        if ($request->boolean('custom_rate')) {
+            $query->where('is_custom_rate', true);
+        }
+
+        // 7. Invalid / Missing Phone Filter
+        if ($request->boolean('invalid_phone')) {
+            $query->where(function ($q) {
+                $q->whereNull('phone')
+                    ->orWhere('phone', '')
+                    ->orWhere('phone', 'N/A');
+                if (DB::getDriverName() === 'mysql') {
+                    $q->orWhereRaw("phone NOT REGEXP '^01[3-9][0-9]{8}$'");
+                }
+            });
+        }
+
         $plotAndUnits = $query->paginate(30)->withQueryString();
 
         // Auxiliary data for filter dropdowns & metric cards
@@ -72,7 +98,7 @@ class PlotAndUnitController extends Controller
         }
         $roads = $roadsQuery->get();
 
-        $pageTitle = 'Plot Management';
+        $pageTitle = 'Units & Members';
 
         return view('admin.plot_and_units.index', compact('plotAndUnits', 'plotTypes', 'roads', 'pageTitle'));
     }
@@ -89,65 +115,74 @@ class PlotAndUnitController extends Controller
     public function store(StorePlotAndUnitRequest $request)
     {
         $validated = $request->validated();
-        $road = Road::find($validated['road']);
+        $road = Road::findOrFail($validated['road']);
+        $plotType = PlotType::findOrFail($validated['plot_type']);
 
         try {
-            $plotAndUnit = DB::transaction(function () use ($validated, $road) {
-                $plotAndUnit = PlotAndUnit::create([
+            $plotAndUnit = DB::transaction(function () use ($validated, $road, $plotType) {
+                $slug = $plotType->slug;
+                $isEmptyPlot = ($slug === 'empty-plot');
+                $status = $isEmptyPlot ? 'Hold' : $validated['status'];
+                $occupied = (int) ($validated['occupied_flat'] ?? 0);
+                $collectionType = $occupied > 1 ? 'Group' : ($validated['collection_type'] ?? 'Individual');
+                $rate = (float) ($validated['collection_rate'] ?? 0);
+                $discount = (float) ($validated['discount'] ?? 0);
+                $totalAmount = $isEmptyPlot ? 0.00 : (float) ($validated['collection_amount'] ?? 0);
+                $billingUnits = ($slug === 'under-construction') ? 1 : ($occupied > 0 ? $occupied : 1);
+                $expectedStd = $isEmptyPlot ? 0.00 : max(0.00, ((float) $plotType->fees * $billingUnits) - $discount);
+                $isCustomRate = !$isEmptyPlot && abs($totalAmount - $expectedStd) > 0.01;
+
+                $plot = Plot::firstOrCreate(
+                    [
+                        'road_id' => $validated['road'],
+                        'holding_no' => $validated['holding_no'],
+                    ],
+                    [
+                        'plot_type_id' => $validated['plot_type'],
+                        'building_name' => $validated['building_name'] ?? null,
+                        'total_flat' => $validated['total_flat'] ?? 0,
+                        'status' => $status,
+                    ]
+                );
+
+                if (($validated['total_flat'] ?? 0) > $plot->total_flat) {
+                    $plot->update(['total_flat' => $validated['total_flat']]);
+                }
+
+                $uniqueId = $this->buildUniqueId($road->number, $validated['holding_no'], $validated['flat_no'] ?? null, $slug);
+                $user = $this->resolveOrCreateMemberUser(
+                    $validated['phone'],
+                    $validated['name'],
+                    $validated['email'] ?? null,
+                    $uniqueId
+                );
+
+                return PlotAndUnit::create([
+                    'plot_id'         => $plot->id,
+                    'user_id'         => $user?->id,
                     'plot_type_id'    => $validated['plot_type'],
                     'road_id'         => $validated['road'],
                     'holding_no'      => $validated['holding_no'],
-                    'building_name'   => $validated['building_name'] ?? null,
+                    'building_name'   => $validated['building_name'] ?? $plot->building_name,
                     'total_flat'      => $validated['total_flat'] ?? 0,
-                    'occupied_flat'   => $validated['occupied_flat'] ?? 0,
+                    'occupied_flat'   => $occupied,
                     'flat_numbers'    => $validated['flat_numbers'] ?? null,
-                    'collection_type' => $validated['collection_type'] ?? null,
+                    'collection_type' => $collectionType,
 
                     // Contact Representative
                     'name'            => $validated['name'] ?? 'N/A',
                     'flat_no'         => $validated['flat_no'] ?? null,
                     'phone'           => $validated['phone'] ?? 'N/A',
                     'email'           => $validated['email'] ?? null,
-                    'unique_id'       => 'UTR03'
-                        . '-'
-                        . $road->number
-                        . $validated['holding_no']
-                        . '-'
-                        . match (true) {
-                            ($validated['occupied_flat'] == 0 || $validated['occupied_flat'] == null) && $validated['plot_type'] == 2 => 'CONS',
-                            ($validated['occupied_flat'] == 0 || $validated['occupied_flat'] == null) && $validated['plot_type'] == 1 => 'EMT',
-                            default => $validated['flat_no'],
-                        },
+                    'unique_id'       => $uniqueId,
 
                     // Financials
-                    'collection_rate' => $validated['collection_rate'] ?? 0,
-                    'discount'        => $validated['discount'] ?? 0,
-                    'total_amount'    => $validated['collection_amount'] ?? 0,
-                    'status'          => $validated['status'],
+                    'collection_rate' => $rate,
+                    'is_custom_rate'  => $isCustomRate,
+                    'discount'        => $discount,
+                    'total_amount'    => $totalAmount,
+                    'status'          => $status,
                 ]);
-
-                User::updateOrCreate(
-                    ['phone' => $validated['phone']],
-                    [
-                        'role'  => 'member',
-                        'name'  => $validated['name'],
-                        'email' => $validated['email'],
-                        'password' => Hash::make(Str::random(10)),
-                        'phone' => $validated['phone'],
-                        'uid' => 'UTR03'
-                            . '-'
-                            . $road->number
-                            . $validated['holding_no']
-                            . '-'
-                            . match (true) {
-                                ($validated['occupied_flat'] == 0 || $validated['occupied_flat'] == null) && $validated['plot_type'] == 2 => 'CONS',
-                                ($validated['occupied_flat'] == 0 || $validated['occupied_flat'] == null) && $validated['plot_type'] == 1 => 'EMT',
-                                default => $validated['flat_no'],
-                            },
-                    ]
-                );
-
-                return $plotAndUnit;
             });
         } catch (\Throwable $e) {
             report($e);
@@ -176,64 +211,70 @@ class PlotAndUnitController extends Controller
 
         $validated = $request->validated();
         $plotAndUnit = PlotAndUnit::findOrFail($id);
-        $road = Road::find($validated['road']);
+        $road = Road::findOrFail($validated['road']);
+        $plotType = PlotType::findOrFail($validated['plot_type']);
 
         try {
-            DB::transaction(function () use ($validated, $plotAndUnit, $road) {
+            DB::transaction(function () use ($validated, $plotAndUnit, $road, $plotType) {
+                $slug = $plotType->slug;
+                $isEmptyPlot = ($slug === 'empty-plot');
+                $status = $isEmptyPlot ? 'Hold' : $validated['status'];
+                $occupied = (int) ($validated['occupied_flat'] ?? 0);
+                $collectionType = $occupied > 1 ? 'Group' : ($validated['collection_type'] ?? 'Individual');
+                $rate = (float) ($validated['collection_rate'] ?? 0);
+                $discount = (float) ($validated['discount'] ?? 0);
+                $totalAmount = $isEmptyPlot ? 0.00 : (float) ($validated['collection_amount'] ?? 0);
+                $billingUnits = ($slug === 'under-construction') ? 1 : ($occupied > 0 ? $occupied : 1);
+                $expectedStd = $isEmptyPlot ? 0.00 : max(0.00, ((float) $plotType->fees * $billingUnits) - $discount);
+                $isCustomRate = !$isEmptyPlot && abs($totalAmount - $expectedStd) > 0.01;
+
+                $plot = Plot::firstOrCreate(
+                    [
+                        'road_id' => $validated['road'],
+                        'holding_no' => $validated['holding_no'],
+                    ],
+                    [
+                        'plot_type_id' => $validated['plot_type'],
+                        'building_name' => $validated['building_name'] ?? null,
+                        'total_flat' => $validated['total_flat'] ?? 0,
+                        'status' => $status,
+                    ]
+                );
+
+                $uniqueId = $this->buildUniqueId($road->number, $validated['holding_no'], $validated['flat_no'] ?? null, $slug, $plotAndUnit->id);
+                $user = $this->resolveOrCreateMemberUser(
+                    $validated['phone'],
+                    $validated['name'],
+                    $validated['email'] ?? null,
+                    $uniqueId
+                );
+
                 $plotAndUnit->update([
+                    'plot_id'         => $plot->id,
+                    'user_id'         => $user?->id,
                     'plot_type_id'    => $validated['plot_type'],
                     'road_id'         => $validated['road'],
                     'holding_no'      => $validated['holding_no'],
                     'building_name'   => $validated['building_name'] ?? null,
                     'total_flat'      => $validated['total_flat'] ?? 0,
-                    'occupied_flat'   => $validated['occupied_flat'] ?? 0,
+                    'occupied_flat'   => $occupied,
                     'flat_numbers'    => $validated['flat_numbers'] ?? null,
-                    'collection_type' => $validated['collection_type'] ?? null,
+                    'collection_type' => $collectionType,
 
                     // Contact Representative
                     'name'            => $validated['name'],
                     'flat_no'         => $validated['flat_no'] ?? null,
                     'phone'           => $validated['phone'],
                     'email'           => $validated['email'] ?? null,
-                    'unique_id'       => 'UTR03'
-                        . '-'
-                        . $road->number
-                        . $validated['holding_no']
-                        . '-'
-                        . match (true) {
-                            ($validated['occupied_flat'] == 0 || $validated['occupied_flat'] == null) && $validated['plot_type'] == 2 => 'CONS',
-                            ($validated['occupied_flat'] == 0 || $validated['occupied_flat'] == null) && $validated['plot_type'] == 1 => 'EMT',
-                            default => $validated['flat_no'],
-                        },
+                    'unique_id'       => $uniqueId,
 
                     // Financials
-                    'collection_rate' => $validated['collection_rate'] ?? 0,
-                    'discount'        => $validated['discount'] ?? 0,
-                    'total_amount'    => $validated['collection_amount'] ?? 0,
-                    'status'          => $validated['status'],
+                    'collection_rate' => $rate,
+                    'is_custom_rate'  => $isCustomRate,
+                    'discount'        => $discount,
+                    'total_amount'    => $totalAmount,
+                    'status'          => $status,
                 ]);
-
-                // Sync User record
-                User::updateOrCreate(
-                    ['phone' => $validated['phone']],
-                    [
-                        'role'  => 'member',
-                        'name'  => $validated['name'],
-                        'password' => Hash::make(Str::random(10)),
-                        'email' => $validated['email'] ?? null,
-                        'phone' => $validated['phone'],
-                        'uid' => 'UTR03'
-                            . '-'
-                            . $road->number
-                            . $validated['holding_no']
-                            . '-'
-                            . match (true) {
-                                ($validated['occupied_flat'] == 0 || $validated['occupied_flat'] == null) && $validated['plot_type'] == 2 => 'CONS',
-                                ($validated['occupied_flat'] == 0 || $validated['occupied_flat'] == null) && $validated['plot_type'] == 1 => 'EMT',
-                                default => $validated['flat_no'],
-                            },
-                    ]
-                );
             });
         } catch (\Throwable $e) {
             report($e);
@@ -256,12 +297,61 @@ class PlotAndUnitController extends Controller
     public function destroy(int $id)
     {
         $plotAndUnit = PlotAndUnit::findOrFail($id);
-        $user = User::where('phone', $plotAndUnit->phone)->first();
-        if ($user) {
-            $user->delete();
-        }
+        $userId = $plotAndUnit->user_id;
         $plotAndUnit->delete();
+
+        if ($userId) {
+            $user = User::where('id', $userId)->where('role', 'member')->first();
+            if ($user && !$user->plotAndUnits()->exists()) {
+                $user->delete();
+            }
+        }
+
         return redirect()->route('admin.plot-and-units.index')->with('success', 'Data deleted successfully.');
+    }
+
+    private function buildUniqueId(string $roadNumber, string $holdingNo, ?string $flatNo, string $slug, ?int $ignoreId = null): string
+    {
+        $suffix = match ($slug) {
+            'empty-plot' => 'EMT',
+            'under-construction' => 'CONS',
+            default => $flatNo ? preg_replace('/[^A-Za-z0-9]/', '', $flatNo) : 'MAIN',
+        };
+        $cleanHolding = preg_replace('/[^A-Za-z0-9]/', '', $holdingNo);
+        $base = substr("UTR03-{$roadNumber}-{$cleanHolding}-{$suffix}", 0, 24);
+        $final = $base;
+        $counter = 2;
+
+        while (PlotAndUnit::where('unique_id', $final)
+            ->when($ignoreId, fn ($q) => $q->where('id', '!=', $ignoreId))
+            ->exists()) {
+            $tag = '-' . $counter++;
+            $final = substr($base, 0, 30 - strlen($tag)) . $tag;
+        }
+
+        return $final;
+    }
+
+    private function resolveOrCreateMemberUser(?string $phone, string $name, ?string $email, string $uniqueId): ?User
+    {
+        $phone = trim((string) $phone);
+        if ($phone === '') {
+            return null;
+        }
+
+        $user = User::where('phone', $phone)->first();
+        if ($user) {
+            return $user;
+        }
+
+        return User::create([
+            'role' => 'member',
+            'name' => $name,
+            'email' => $email,
+            'phone' => $phone,
+            'uid' => $uniqueId,
+            'password' => Hash::make(Str::random(32)),
+        ]);
     }
 
     public function bulkUpload()

@@ -77,9 +77,32 @@ class BulkSmsController extends Controller
             Log::warning('Unable to retrieve SMS balance', ['error' => $e->getMessage()]);
             $data['amount'] = null;
         }
-        $data['totalSent']          = Bulksms::where('status', 'sent')->whereMonth('created_at', now()->month)->whereYear('created_at', now()->year)->count();
-        $data['members']            = PlotAndUnit::where('status', 'Active')->get();
-        $data['drafts']             = Draft::all();
+        $data['pageTitle'] = 'Bulk SMS';
+        $data['totalSent'] = Bulksms::where('status', 'sent')
+            ->whereMonth('created_at', now()->month)
+            ->whereYear('created_at', now()->year)
+            ->count();
+        $data['pendingCount'] = Bulksms::where('status', 'pending')->count();
+        $data['members'] = PlotAndUnit::with('road:id,number')
+            ->where('status', 'Active')
+            ->orderBy('road_id')
+            ->orderBy('holding_no')
+            ->get(['id', 'road_id', 'holding_no', 'flat_no', 'flat_numbers', 'name', 'phone', 'total_amount']);
+        $data['membersJson'] = $data['members']->map(fn ($m) => [
+            'id'      => (int) $m->id,
+            'road_id' => (int) $m->road_id,
+            'name'    => $m->name,
+            'phone'   => $m->phone,
+            'amount'  => number_format((float) $m->total_amount, 2, '.', ''),
+        ])->values()->all();
+        $data['roads'] = \App\Models\Road::orderBy('number')->get(['id', 'number']);
+        $data['dueMemberIds'] = Bill::whereColumn('net_amount', '>', 'paid_amount')
+            ->distinct()
+            ->pluck('plot_and_unit_id')
+            ->map(fn ($id) => (int) $id)
+            ->values()
+            ->all();
+        $data['drafts'] = Draft::orderBy('type')->get();
 
         return view('admin.bulk_sms.index', $data); 
     }
@@ -131,20 +154,38 @@ class BulkSmsController extends Controller
             $message = preg_replace('/\{(?:name|amount|due_month)\}/', '', $message);
         }
 
+        $isScheduled = $request->sending_method === 'scheduled_message';
+        $scheduleTime = $isScheduled ? Carbon::parse($request->schedule_time) : null;
+
         if ($request->member_type === 'custom_member') {
-            $sent = app(SmsGateway::class)->send($phoneNumbers[0], $message);
-            $phone_no = $sent['phone'];
-            Bulksms::create([
-                'phone_no'       => $phone_no,
-                'sms_type'       => $request->sms_type,
-                'draft_id'       => $request->draft_id,
-                'language'       => strtolower($request->language),
-                'custom_sms'     => $message,
-                'sending_method' => $request->sending_method,
-                'schedule_time'  => $request->sending_method == 'scheduled_message'
-                    ? Carbon::parse($request->schedule_time) : null,
-                'status'         => 'sent',
-            ]);
+            if ($isScheduled) {
+                $phone_no = preg_replace('/\D+/', '', $phoneNumbers[0]);
+                if ($phone_no !== '' && !str_starts_with($phone_no, '88')) {
+                    $phone_no = '88' . $phone_no;
+                }
+                Bulksms::create([
+                    'phone_no'       => $phone_no,
+                    'sms_type'       => $request->sms_type,
+                    'draft_id'       => $request->draft_id,
+                    'language'       => strtolower($request->language),
+                    'custom_sms'     => $message,
+                    'sending_method' => $request->sending_method,
+                    'schedule_time'  => $scheduleTime,
+                    'status'         => 'pending',
+                ]);
+            } else {
+                $sent = app(SmsGateway::class)->send($phoneNumbers[0], $message);
+                Bulksms::create([
+                    'phone_no'       => $sent['phone'],
+                    'sms_type'       => $request->sms_type,
+                    'draft_id'       => $request->draft_id,
+                    'language'       => strtolower($request->language),
+                    'custom_sms'     => $message,
+                    'sending_method' => $request->sending_method,
+                    'schedule_time'  => null,
+                    'status'         => 'sent',
+                ]);
+            }
         } else {
             $latestOutstandingBills = Bill::whereIn('plot_and_unit_id', $recipients->pluck('id'))
                 ->whereColumn('net_amount', '>', 'paid_amount')
@@ -167,9 +208,28 @@ class BulkSmsController extends Controller
                 $language = strtolower($request->language);
                 $custom_sms = $messageForRecipient;
                 $sending_method = $request->sending_method;
-                $schedule_time = $request->schedule_time;
 
-                SendBulkSmsJob::dispatch($recipient->phone, $messageForRecipient, $sms_type, $draft_id, $language, $custom_sms, $sending_method, $schedule_time);
+                if ($isScheduled) {
+                    $phone_no = preg_replace('/\D+/', '', (string) $recipient->phone);
+                    if ($phone_no === '') {
+                        continue;
+                    }
+                    if (!str_starts_with($phone_no, '88')) {
+                        $phone_no = '88' . $phone_no;
+                    }
+                    Bulksms::create([
+                        'phone_no'       => $phone_no,
+                        'sms_type'       => $sms_type,
+                        'draft_id'       => $draft_id,
+                        'language'       => $language,
+                        'custom_sms'     => $custom_sms,
+                        'sending_method' => $sending_method,
+                        'schedule_time'  => $scheduleTime,
+                        'status'         => 'pending',
+                    ]);
+                } else {
+                    SendBulkSmsJob::dispatch($recipient->phone, $messageForRecipient, $sms_type, $draft_id, $language, $custom_sms, $sending_method, $request->schedule_time);
+                }
             }
         }
 
@@ -178,18 +238,37 @@ class BulkSmsController extends Controller
 
     public function SMSHistory(Request $request)
     {
-        $sms_histories = Bulksms::orderBy('created_at', 'desc');
+        $query = Bulksms::with('draftsms')->orderBy('created_at', 'desc');
 
-        if ($request->mobile_no) {
-            $sms_histories = $sms_histories->where('phone_no', 'like', '%' . $request->mobile_no . '%');
+        if ($request->filled('mobile_no')) {
+            $query->where('phone_no', 'like', '%' . trim($request->mobile_no) . '%');
         }
 
-        if ($request->from_date && $request->to_date) {
-            $sms_histories = $sms_histories->whereBetween('created_at', [$request->from_date, $request->to_date]);
+        if ($request->filled('status')) {
+            $query->where('status', $request->status);
         }
 
-        $sms_histories = $sms_histories->paginate(10)->withQueryString();
+        if ($request->filled('from_date') && $request->filled('to_date')) {
+            $query->whereBetween('created_at', [
+                $request->from_date . ' 00:00:00',
+                $request->to_date . ' 23:59:59',
+            ]);
+        } elseif ($request->filled('from_date')) {
+            $query->where('created_at', '>=', $request->from_date . ' 00:00:00');
+        } elseif ($request->filled('to_date')) {
+            $query->where('created_at', '<=', $request->to_date . ' 23:59:59');
+        }
 
-        return view('admin.bulk_sms.sms_history', compact('sms_histories'));
+        $summary = [
+            'total'    => (clone $query)->count(),
+            'sent'     => (clone $query)->where('status', 'sent')->count(),
+            'pending'  => (clone $query)->where('status', 'pending')->count(),
+            'canceled' => (clone $query)->where('status', 'canceled')->count(),
+        ];
+
+        $sms_histories = $query->paginate(20)->withQueryString();
+        $pageTitle = 'SMS History';
+
+        return view('admin.bulk_sms.sms_history', compact('sms_histories', 'summary', 'pageTitle'));
     }
 }

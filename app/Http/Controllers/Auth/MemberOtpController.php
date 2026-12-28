@@ -202,6 +202,6 @@ class MemberOtpController extends Controller
         auth()->login($user);
         $request->session()->regenerate();
 
-        return redirect()->route('admin.home');
+        return redirect()->route('member.mypayment');
     }
 }

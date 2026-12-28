@@ -254,6 +254,30 @@
 @section('content')
 <section class="panel active" id="panel-bills">
 
+  @if(!empty($overdueBillsCount) && $overdueBillsCount > 0)
+    <div class="d-flex flex-wrap align-items-center justify-content-between gap-2 px-3 py-2 mb-3 rounded-2" style="background: #fee2e2; border: 1px solid #ef444440; color: #991b1b;">
+      <div class="small fw-medium">
+        <i class="bi bi-clock-history me-1"></i>
+        <strong>Overdue Alert:</strong> {{ $overdueBillsCount }} bill(s) totaling <strong>৳{{ number_format((float) ($overdueAmount ?? 0), 2) }}</strong> have passed their due date and are marked as <strong>Overdue</strong>.
+      </div>
+      <a href="{{ route('admin.bills.index', ['status' => 'Overdue']) }}" class="btn btn-sm" style="background: #991b1b; color: #ffffff; font-size: 12px;">
+        View Overdue
+      </a>
+    </div>
+  @endif
+
+  @if(!empty($missingFlatUnitsCount) && $missingFlatUnitsCount > 0)
+    <div class="d-flex flex-wrap align-items-center justify-content-between gap-2 px-3 py-2 mb-3 rounded-2" style="background: #fef3c7; border: 1px solid #f59e0b40; color: #92400e;">
+      <div class="small fw-medium">
+        <i class="bi bi-exclamation-triangle-fill me-1"></i>
+        <strong>{{ $missingFlatUnitsCount }}</strong> active unit(s) still have <strong>Flat Nos Missing</strong>. Bills are generated as normal, please update their flat numbers in Units &amp; Members.
+      </div>
+      <a href="{{ route('admin.plot-and-units.index') }}" class="btn btn-sm" style="background: #92400e; color: #ffffff; font-size: 12px;">
+        Review Units
+      </a>
+    </div>
+  @endif
+
   <!-- {{-- 1. Filter Bar & Action Header --}} -->
   <div class="row align-items-center g-2 mb-4">
 
@@ -707,7 +731,7 @@
           <span class="fw-bold" style="font-size: 16px; color: var(--ink-900);">
             {{ $stats['unpaid_count'] ?? 0 }}
           </span>
-          <span class="hint small" style="font-size: 10px; color: var(--ink-500);">holdings</span>
+          <span class="hint small" style="font-size: 10px; color: var(--ink-500);">units</span>
         </div>
       </div>
     </div>
@@ -801,6 +825,8 @@
               <span class="badge green"><i class="dot"></i>Paid</span>
               @elseif($bill->status === 'Partial')
               <span class="badge gold"><i class="dot"></i>Partial</span>
+              @elseif($bill->status === 'Overdue')
+              <span class="badge red"><i class="dot"></i>Overdue</span>
               @else
               <span class="badge red"><i class="dot"></i>Unpaid</span>
               @endif
@@ -968,7 +994,7 @@
               type="hidden"
               name="due_date"
               id="nativeDueDate"
-              value="{{ now()->addMonth()->startOfMonth()->addDays(9)->toDateString() }}"
+              value="{{ now()->day(20)->toDateString() }}"
               required>
           </div>
         </div>
@@ -1702,7 +1728,7 @@
     });
     window.__genDueDatePicker = genDueDatePicker;
 
-    // 3. Generate Modal: Custom Month/Year Picker (Auto recalculates Due Date to next month 10th)
+    // 3. Generate Modal: Custom Month/Year Picker (Auto sets Due Date to 20th of selected month)
     const genMonthPicker = initMonthYearPicker({
       wrapperId: 'genMonthPickerWrapper',
       displayId: 'displayBillingMonth',
@@ -1713,16 +1739,9 @@
       nextBtnId: 'genMonthYearNext',
       hiddenId: 'nativeBillingMonth',
       onSelectCallback: function(selectedMonthStr) {
-        // When a month like "2026-10" is chosen, calculate next month's 10th
         if (selectedMonthStr) {
           const [y, m] = selectedMonthStr.split('-').map(Number);
-          let nextYear = y;
-          let nextMonth = m + 1;
-          if (nextMonth > 12) {
-            nextMonth = 1;
-            nextYear += 1;
-          }
-          const autoDueDate = `${nextYear}-${pad2(nextMonth)}-10`;
+          const autoDueDate = `${y}-${pad2(m)}-20`;
           if (genDueDatePicker && typeof genDueDatePicker.setDate === 'function') {
             genDueDatePicker.setDate(autoDueDate);
           }

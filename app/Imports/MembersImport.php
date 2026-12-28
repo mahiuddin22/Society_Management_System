@@ -2,6 +2,7 @@
 
 namespace App\Imports;
 
+use App\Models\Plot;
 use App\Models\PlotAndUnit;
 use App\Models\PlotType;
 use App\Models\Road;
@@ -12,39 +13,65 @@ use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Hash;
 use Illuminate\Support\Str;
 use Maatwebsite\Excel\Concerns\ToCollection;
-use Maatwebsite\Excel\Concerns\WithMultipleSheets;
-use Maatwebsite\Excel\Concerns\WithHeadingRow;
 use Maatwebsite\Excel\Concerns\WithChunkReading;
+use Maatwebsite\Excel\Concerns\WithHeadingRow;
+use Maatwebsite\Excel\Concerns\WithMultipleSheets;
 
 class MembersImport implements ToCollection, WithHeadingRow, WithChunkReading, WithMultipleSheets
 {
     protected string $jobId;
     protected int $sheetIndex;
     protected array $roadCache = [];
+    protected array $roadExactCache = [];
     protected array $plotTypeCache = [];
+    protected array $plotCache = [];
+    protected array $existingUnits = [];
+    protected array $processedInThisRun = [];
     protected array $usedUniqueIds = [];
+    protected array $usersByPhone = [];
 
     public function __construct(string $jobId, int $sheetIndex = 0)
     {
         $this->jobId = $jobId;
         $this->sheetIndex = $sheetIndex;
 
-        // 1. Existing roads cache kora
         Road::all(['id', 'number'])->each(function ($r) {
+            $exact = strtolower(trim($r->number));
+            $stripped = strtolower(trim((string) preg_replace('/^road\s*/i', '', $r->number)));
+            $this->roadExactCache[$exact] = $r->id;
+            $this->roadExactCache[$stripped] = $r->id;
+
             $cleaned = (string) preg_replace('/[^0-9]/', '', $r->number);
-            $this->roadCache[$cleaned] = $r->id;
-            $this->roadCache[strtolower(trim($r->number))] = $r->id;
+            if ($cleaned !== '' && !isset($this->roadCache[$cleaned])) {
+                $this->roadCache[$cleaned] = $r->id;
+            }
         });
 
-        // 2. Existing plot types cache kora
-        PlotType::all(['id', 'name'])->each(function ($pt) {
-            $this->plotTypeCache[strtolower(trim($pt->name))] = $pt->id;
+        PlotType::all(['id', 'name', 'slug', 'fees'])->each(function ($pt) {
+            $this->plotTypeCache[strtolower(trim($pt->name))] = $pt;
         });
 
-        // Reserve IDs already in the database so every imported row gets its own UID.
-        PlotAndUnit::query()->pluck('unique_id')->each(function ($uniqueId) {
-            $this->usedUniqueIds[(string) $uniqueId] = true;
+        Plot::all(['id', 'road_id', 'holding_no'])->each(function ($p) {
+            $this->plotCache[$p->road_id . '|' . $this->normalizeHolding((string) $p->holding_no)] = $p->id;
         });
+
+        PlotAndUnit::query()->get(['id', 'road_id', 'holding_no', 'flat_no', 'unique_id', 'phone', 'user_id'])->each(function ($u) {
+            $this->usedUniqueIds[(string) $u->unique_id] = true;
+            $unitKey = $this->unitKey((int) $u->road_id, (string) $u->holding_no, $u->flat_no);
+            $this->existingUnits[$unitKey] = [
+                'id'      => $u->id,
+                'phone'   => (string) ($u->phone ?? ''),
+                'user_id' => $u->user_id,
+            ];
+        });
+
+        User::where('role', 'member')
+            ->whereNotNull('phone')
+            ->where('phone', '!=', '')
+            ->get(['id', 'phone'])
+            ->each(function ($u) {
+                $this->usersByPhone[(string) $u->phone] = $u->id;
+            });
     }
 
     /** Import only the worksheet used by the row counter. */
@@ -65,114 +92,186 @@ class MembersImport implements ToCollection, WithHeadingRow, WithChunkReading, W
             'percentage' => 0,
         ]);
 
-        $records = [];
-        $users = [];
         $now = now();
 
-        foreach ($rows as $row) {
-            $progress['processed']++;
+        DB::transaction(function () use ($rows, &$progress, $now) {
+            $records = [];
 
-            $holdingNo   = trim((string)($row['holding_no'] ?? $row['holding'] ?? ''));
-            $contactName = trim((string)($row['contact_person_name'] ?? $row['name'] ?? ''));
+            foreach ($rows as $row) {
+                $progress['processed']++;
 
-            // Row faka kina check
-            if ($holdingNo === '' && $contactName === '') {
-                $progress['skipped']++;
-                continue;
-            }
+                $holdingNo   = trim((string) ($row['holding_no'] ?? $row['holding'] ?? ''));
+                $contactName = trim((string) ($row['contact_person_name'] ?? $row['name'] ?? ''));
 
-            // Road ID resolve kora
-            $rawRoad = (string)($row['road'] ?? '');
-            $roadNumberClean = (string) preg_replace('/[^0-9]/', '', $rawRoad);
-            $roadId = $this->resolveRoadId($rawRoad, $roadNumberClean);
-
-            $rawFlatNo = $row['person_flat_no'] ?? null;
-            if ($rawFlatNo === null || trim((string) $rawFlatNo) === '') {
-                $rawFlatNo = $row['flat_numbers'] ?? null;
-            }
-            $flatNo = ($rawFlatNo === null || trim((string) $rawFlatNo) === '')
-                ? null
-                : trim((string) $rawFlatNo);
-            $rawPlotType = trim((string)($row['plot_type'] ?? ''));
-
-            try {
-                $plotTypeId = $this->resolvePlotTypeId($rawPlotType);
-
-                // Phone number format kora (faka thakle faka-i thakbe, kono dummy 01000000 hobe na)
-                $rawPhone = (string)($row['person_phone'] ?? $row['phone'] ?? '');
-                $phone    = $this->formatPhoneNumber($rawPhone);
-                $email     = !empty($row['person_email']) ? substr(trim((string)$row['person_email']), 0, 254) : null;
-                $uniqueId = substr($this->generateUniqueId($roadNumberClean ?: '0', $holdingNo, $flatNo, $rawPlotType), 0, 30);
-
-                $totalFlat     = isset($row['total_flat']) && is_numeric($row['total_flat']) ? (int)$row['total_flat'] : 0;
-                $occupiedFlat  = isset($row['occupied_flat']) && is_numeric($row['occupied_flat']) ? (int)$row['occupied_flat'] : 0;
-                $flatNumbers   = !empty($row['flat_numbers']) ? trim((string)$row['flat_numbers']) : null;
-
-                $collectionType = !empty($row['collection_type']) ? trim((string)$row['collection_type']) : null;
-                if ($collectionType && !in_array($collectionType, ['Group', 'Individual'])) {
-                    $collectionType = strtolower($collectionType) === 'group' ? 'Group' : 'Individual';
+                if ($holdingNo === '' && $contactName === '') {
+                    $progress['skipped']++;
+                    continue;
                 }
 
-                $collectionRate = isset($row['collection_rate']) && is_numeric($row['collection_rate']) ? (float)$row['collection_rate'] : 0.00;
-                $discount       = isset($row['discount']) && is_numeric($row['discount']) ? (float)$row['discount'] : 0.00;
-                $totalAmount    = isset($row['collection_amount']) && is_numeric($row['collection_amount'])
-                    ? (float)$row['collection_amount']
-                    : ($collectionRate * max(1, $occupiedFlat));
+                $rawRoad = (string) ($row['road'] ?? '');
+                $roadId = $this->resolveRoadId($rawRoad);
 
-                $status   = (strtolower($rawPlotType) === 'empty plot') ? 'Hold' : 'Active';
+                $rawFlatNo = $row['person_flat_no'] ?? null;
+                if ($rawFlatNo === null || trim((string) $rawFlatNo) === '') {
+                    $rawFlatNo = $row['flat_numbers'] ?? null;
+                }
+                $flatNo = ($rawFlatNo === null || trim((string) $rawFlatNo) === '')
+                    ? null
+                    : trim((string) $rawFlatNo);
 
-                $records[] = [
-                    'road_id'         => $roadId,
-                    'plot_type_id'    => $plotTypeId,
-                    'unique_id'       => $uniqueId,
-                    'holding_no'      => substr($holdingNo, 0, 20),
-                    'building_name'   => !empty($row['building_name']) ? substr(trim((string)$row['building_name']), 0, 100) : null,
-                    'name'            => substr($contactName ?: ($flatNo ? "Resident {$flatNo}" : "Holding {$holdingNo}"), 0, 100),
-                    'flat_no'         => $flatNo ? substr($flatNo, 0, 30) : null,
-                    'phone'           => $phone ?? '',
-                    'email'           => $email,
-                    'total_flat'      => $totalFlat,
-                    'occupied_flat'   => $occupiedFlat,
-                    'flat_numbers'    => $flatNumbers,
-                    'collection_type' => $collectionType,
-                    'collection_rate' => $collectionRate,
-                    'discount'        => $discount,
-                    'total_amount'    => $totalAmount,
-                    'status'          => $status,
-                    'import_batch_id' => $this->jobId,
-                    'created_at'      => $now,
-                    'updated_at'      => $now,
-                ];
+                // Skip duplicate (road_id, holding_no, flat_no) within the same import file
+                $unitKey = $this->unitKey($roadId, $holdingNo, $flatNo);
+                if (isset($this->processedInThisRun[$unitKey])) {
+                    $progress['skipped']++;
+                    continue;
+                }
 
-                $users[] = $this->userData($uniqueId, $contactName, $flatNo, $holdingNo, $row);
+                $rawPlotType = trim((string) ($row['plot_type'] ?? ''));
 
-                $progress['success']++;
-            } catch (\Exception $e) {
-                $progress['skipped']++;
-                if (count($progress['errors']) < 25) {
-                    $progress['errors'][] = "Row {$progress['processed']} (Holding: {$holdingNo}): " . $e->getMessage();
+                try {
+                    $plotType = $this->resolvePlotType($rawPlotType);
+                    $slug = $plotType->slug;
+                    $isEmptyPlot = ($slug === 'empty-plot');
+
+                    $rawPhone = (string) ($row['person_phone'] ?? $row['phone'] ?? '');
+                    $phone    = $this->formatPhoneNumber($rawPhone);
+                    $email    = !empty($row['person_email']) ? substr(trim((string) $row['person_email']), 0, 254) : null;
+
+                    $totalFlat    = isset($row['total_flat']) && is_numeric($row['total_flat']) ? (int) $row['total_flat'] : 0;
+                    $excelOccupied = isset($row['occupied_flat']) && is_numeric($row['occupied_flat']) ? (int) $row['occupied_flat'] : 0;
+                    $excelCollectionType = strtolower(trim((string) ($row['collection_type'] ?? '')));
+                    $flatNumbers  = !empty($row['flat_numbers']) ? trim((string) $row['flat_numbers']) : null;
+                    $flatTags     = $flatNumbers
+                        ? collect(explode(',', $flatNumbers))->map(fn ($f) => strtoupper(trim($f)))->filter()->unique()->values()
+                        : collect();
+
+                    if ($isEmptyPlot) {
+                        $occupiedFlat = 0;
+                    } elseif ($flatTags->isNotEmpty()) {
+                        if ($excelCollectionType === 'group' && $excelOccupied > 1 && $flatTags->count() <= 1) {
+                            $occupiedFlat = $excelOccupied;
+                        } else {
+                            $occupiedFlat = $flatTags->count();
+                        }
+                        $flatNumbers = $flatTags->implode(',');
+                    } elseif ($flatNo !== null) {
+                        $occupiedFlat = ($excelCollectionType === 'group' && $excelOccupied > 1) ? $excelOccupied : 1;
+                    } elseif ($slug === 'under-construction') {
+                        $occupiedFlat = 1;
+                    } else {
+                        $occupiedFlat = $excelOccupied;
+                    }
+
+                    $collectionType = $occupiedFlat > 1 ? 'Group' : 'Individual';
+                    $collectionRate = isset($row['collection_rate']) && is_numeric($row['collection_rate']) ? (float) $row['collection_rate'] : 0.00;
+                    $discount       = isset($row['discount']) && is_numeric($row['discount']) ? (float) $row['discount'] : 0.00;
+
+                    $hasCollectionAmount = isset($row['collection_amount']) && is_numeric($row['collection_amount']);
+                    $totalAmount = $isEmptyPlot
+                        ? 0.00
+                        : ($hasCollectionAmount
+                            ? (float) $row['collection_amount']
+                            : max(0.00, ($collectionRate * max(1, $occupiedFlat)) - $discount));
+
+                    // If Excel put the row total into collection_rate for multi-flat rows, normalize per-unit rate
+                    if (!$isEmptyPlot && $occupiedFlat > 1 && $slug !== 'under-construction' && $hasCollectionAmount && abs($collectionRate - $totalAmount) < 0.01 && $collectionRate > 0) {
+                        $collectionRate = round(($totalAmount + $discount) / $occupiedFlat, 2);
+                    }
+
+                    $billingUnits = ($slug === 'under-construction') ? 1 : ($occupiedFlat > 0 ? $occupiedFlat : 1);
+                    $expectedStd = $isEmptyPlot ? 0.00 : max(0.00, ((float) $plotType->fees * $billingUnits) - $discount);
+                    $isCustomRate = !$isEmptyPlot && abs($totalAmount - $expectedStd) > 0.01;
+
+                    $status = $isEmptyPlot ? 'Hold' : 'Active';
+                    $roadNumberClean = (string) preg_replace('/[^0-9]/', '', $rawRoad);
+                    $uniqueId = substr($this->generateUniqueId($roadNumberClean ?: '0', $holdingNo, $flatNo, $rawPlotType), 0, 30);
+
+                    $plotId = $this->resolvePlotId(
+                        $roadId,
+                        $plotType->id,
+                        $holdingNo,
+                        !empty($row['building_name']) ? substr(trim((string) $row['building_name']), 0, 100) : null,
+                        $totalFlat,
+                        $status
+                    );
+
+                    $displayName = substr($contactName ?: ($flatNo ? "Resident {$flatNo}" : "Holding {$holdingNo}"), 0, 100);
+                    $this->processedInThisRun[$unitKey] = true;
+
+                    if (isset($this->existingUnits[$unitKey])) {
+                        $existing = $this->existingUnits[$unitKey];
+                        $effectivePhone = ($phone !== '' && $phone !== null) ? $phone : $existing['phone'];
+                        $userId = ($effectivePhone !== '')
+                            ? $this->resolveUserId($uniqueId, $displayName, $email, $effectivePhone)
+                            : $existing['user_id'];
+
+                        DB::table('plot_and_units')
+                            ->where('id', $existing['id'])
+                            ->update([
+                                'plot_id'         => $plotId,
+                                'user_id'         => $userId,
+                                'plot_type_id'    => $plotType->id,
+                                'building_name'   => !empty($row['building_name']) ? substr(trim((string) $row['building_name']), 0, 100) : null,
+                                'name'            => $displayName,
+                                'flat_no'         => $flatNo ? substr($flatNo, 0, 30) : null,
+                                'phone'           => $effectivePhone,
+                                'email'           => $email,
+                                'total_flat'      => $totalFlat,
+                                'occupied_flat'   => $occupiedFlat,
+                                'flat_numbers'    => $flatNumbers,
+                                'collection_type' => $collectionType,
+                                'collection_rate' => $collectionRate,
+                                'is_custom_rate'  => $isCustomRate,
+                                'discount'        => $discount,
+                                'total_amount'    => $totalAmount,
+                                'status'          => $status,
+                                'import_batch_id' => $this->jobId,
+                                'updated_at'      => $now,
+                            ]);
+                    } else {
+                        $userId = $this->resolveUserId($uniqueId, $displayName, $email, $phone ?: '');
+
+                        $records[] = [
+                            'plot_id'         => $plotId,
+                            'user_id'         => $userId,
+                            'road_id'         => $roadId,
+                            'plot_type_id'    => $plotType->id,
+                            'unique_id'       => $uniqueId,
+                            'holding_no'      => substr($holdingNo, 0, 20),
+                            'building_name'   => !empty($row['building_name']) ? substr(trim((string) $row['building_name']), 0, 100) : null,
+                            'name'            => $displayName,
+                            'flat_no'         => $flatNo ? substr($flatNo, 0, 30) : null,
+                            'phone'           => $phone ?? '',
+                            'email'           => $email,
+                            'total_flat'      => $totalFlat,
+                            'occupied_flat'   => $occupiedFlat,
+                            'flat_numbers'    => $flatNumbers,
+                            'collection_type' => $collectionType,
+                            'collection_rate' => $collectionRate,
+                            'is_custom_rate'  => $isCustomRate,
+                            'discount'        => $discount,
+                            'total_amount'    => $totalAmount,
+                            'status'          => $status,
+                            'import_batch_id' => $this->jobId,
+                            'created_at'      => $now,
+                            'updated_at'      => $now,
+                        ];
+                    }
+
+                    $progress['success']++;
+                } catch (\Exception $e) {
+                    $progress['skipped']++;
+                    if (count($progress['errors']) < 25) {
+                        $progress['errors'][] = "Row {$progress['processed']} (Holding: {$holdingNo}): " . $e->getMessage();
+                    }
                 }
             }
-        }
 
-        if (!empty($records)) {
-            DB::table('plot_and_units')->insert($records);
-        }
+            if (!empty($records)) {
+                DB::table('plot_and_units')->insert($records);
+            }
+        });
 
-        foreach ($users as $member) {
-            User::firstOrCreate(
-                ['uid' => $member['uid']],
-                [
-                    'role'     => 'member',
-                    'name'     => $member['name'],
-                    'email'    => $member['email'],
-                    'phone'    => $member['phone'],
-                    'password' => Hash::make(Str::random(32)),
-                ]
-            );
-        }
-
-        // Live progress percentage calculation
         $total = $progress['total'] ?: 1;
         $progress['percentage'] = min(99, round(($progress['processed'] / $total) * 100));
 
@@ -184,39 +283,87 @@ class MembersImport implements ToCollection, WithHeadingRow, WithChunkReading, W
         return 300;
     }
 
-    protected function userData(string $uniqueId, string $contactName, ?string $flatNo, string $holdingNo, $row): array
+    protected function normalizeHolding(string $holdingNo): string
     {
-        $phone = $this->formatPhoneNumber((string)($row['person_phone'] ?? $row['phone'] ?? ''));
-        $email = !empty($row['person_email']) ? substr(trim((string)$row['person_email']), 0, 254) : null;
-
-        return [
-            'uid'   => $uniqueId,
-            'name'  => substr($contactName ?: ($flatNo ? "Resident {$flatNo}" : "Holding {$holdingNo}"), 0, 100),
-            'email' => $email,
-            'phone' => $phone ?: '',
-        ];
+        $clean = strtolower(trim($holdingNo));
+        return preg_replace('/^0+(?=\d)/', '', $clean) ?? $clean;
     }
 
-    protected function resolveRoadId(string $rawRoad, string $roadNumberClean): int
+    protected function unitKey(int $roadId, string $holdingNo, ?string $flatNo): string
     {
-        if (isset($this->roadCache[$roadNumberClean])) {
-            return $this->roadCache[$roadNumberClean];
+        $holding = $this->normalizeHolding($holdingNo);
+        $flat = $flatNo !== null && trim($flatNo) !== '' ? strtoupper(trim($flatNo)) : '__WHOLE__';
+        return "{$roadId}|{$holding}|{$flat}";
+    }
+
+    protected function resolvePlotId(int $roadId, int $plotTypeId, string $holdingNo, ?string $buildingName, int $totalFlat, string $status): int
+    {
+        $key = $roadId . '|' . $this->normalizeHolding($holdingNo);
+        if (isset($this->plotCache[$key])) {
+            return $this->plotCache[$key];
         }
 
-        $key = strtolower(trim($rawRoad));
-        if (isset($this->roadCache[$key])) {
-            return $this->roadCache[$key];
+        $plot = Plot::firstOrCreate(
+            ['road_id' => $roadId, 'holding_no' => substr(trim($holdingNo), 0, 20)],
+            [
+                'plot_type_id'  => $plotTypeId,
+                'building_name' => $buildingName,
+                'total_flat'    => $totalFlat,
+                'status'        => $status,
+            ]
+        );
+
+        $this->plotCache[$key] = $plot->id;
+        return $plot->id;
+    }
+
+    protected function resolveUserId(string $uniqueId, string $name, ?string $email, string $phone): ?int
+    {
+        if ($phone !== '' && isset($this->usersByPhone[$phone])) {
+            return $this->usersByPhone[$phone];
         }
 
-        $roadNum = $roadNumberClean ?: ($rawRoad ?: '1');
+        $user = User::create([
+            'uid'      => $uniqueId,
+            'role'     => 'member',
+            'name'     => $name,
+            'email'    => $email,
+            'phone'    => $phone,
+            'password' => Hash::make(Str::random(32)),
+        ]);
+
+        if ($phone !== '') {
+            $this->usersByPhone[$phone] = $user->id;
+        }
+
+        return $user->id;
+    }
+
+    protected function resolveRoadId(string $rawRoad): int
+    {
+        $exact = strtolower(trim($rawRoad));
+        if (isset($this->roadExactCache[$exact])) {
+            return $this->roadExactCache[$exact];
+        }
+
+        $stripped = strtolower(trim((string) preg_replace('/^road\s*/i', '', $rawRoad)));
+        if ($stripped !== '' && isset($this->roadExactCache[$stripped])) {
+            return $this->roadExactCache[$stripped];
+        }
+
+        $roadNum = trim((string) preg_replace('/^road\s*/i', '', $rawRoad));
+        if ($roadNum === '') {
+            $roadNum = '1';
+        }
+
         $road = Road::firstOrCreate(['number' => $roadNum]);
-        $this->roadCache[$roadNumberClean] = $road->id;
-        $this->roadCache[$key] = $road->id;
+        $this->roadExactCache[$exact] = $road->id;
+        $this->roadExactCache[strtolower($roadNum)] = $road->id;
 
         return $road->id;
     }
 
-    protected function resolvePlotTypeId(string $rawPlotType): int
+    protected function resolvePlotType(string $rawPlotType): PlotType
     {
         $rawClean = trim($rawPlotType);
         $key = strtolower($rawClean);
@@ -225,7 +372,6 @@ class MembersImport implements ToCollection, WithHeadingRow, WithChunkReading, W
             return $this->plotTypeCache[$key];
         }
 
-        // Mapping rules
         if (str_contains($key, 'commercial building') || $key === 'commercial') {
             $name = 'Commercial';
         } elseif (str_contains($key, 'owner made building') || $key === 'owner') {
@@ -244,13 +390,13 @@ class MembersImport implements ToCollection, WithHeadingRow, WithChunkReading, W
 
         $plotType = PlotType::firstOrCreate(
             ['name' => $name],
-            ['slug' => $slug, 'status' => 'Active']
+            ['slug' => $slug, 'status' => 'Active', 'fees' => 0]
         );
 
-        $this->plotTypeCache[$key] = $plotType->id;
-        $this->plotTypeCache[strtolower($name)] = $plotType->id;
+        $this->plotTypeCache[$key] = $plotType;
+        $this->plotTypeCache[strtolower($name)] = $plotType;
 
-        return $plotType->id;
+        return $plotType;
     }
 
     protected function formatPhoneNumber(?string $phone): ?string
@@ -259,18 +405,16 @@ class MembersImport implements ToCollection, WithHeadingRow, WithChunkReading, W
             return '';
         }
 
-        $clean = preg_replace('/[^0-9]/', '', (string)$phone);
+        $clean = preg_replace('/[^0-9]/', '', (string) $phone);
 
         if (empty($clean)) {
             return '';
         }
 
-        // Float / Excel theke asha 10 digit hole leading 0 boshano
         if (strlen($clean) === 10 && str_starts_with($clean, '1')) {
             $clean = '0' . $clean;
         }
 
-        // 88017... thakle 017... kora
         if (strlen($clean) === 13 && str_starts_with($clean, '880')) {
             $clean = substr($clean, 2);
         }
@@ -299,8 +443,8 @@ class MembersImport implements ToCollection, WithHeadingRow, WithChunkReading, W
         $suffixNumber = 2;
 
         while (isset($this->usedUniqueIds[$final])) {
-            $suffix = '-' . $suffixNumber++;
-            $final = substr($base, 0, 30 - strlen($suffix)) . $suffix;
+            $suffixTag = '-' . $suffixNumber++;
+            $final = substr($base, 0, 30 - strlen($suffixTag)) . $suffixTag;
         }
 
         $this->usedUniqueIds[$final] = true;

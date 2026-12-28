@@ -28,7 +28,7 @@
         <div class="d-flex align-items-center justify-content-between flex-wrap gap-2 mb-4">
         <div>
             <h3 class="mb-1" style="font-family: var(--font-display); font-size: 22px; color: var(--ink-900);">
-            Add Plot
+            Add Unit &amp; Member
             </h3>
             <span class="hint">Register property location, unit details, and collection terms.</span>
         </div>
@@ -42,7 +42,7 @@
                 <polyline points="17 21 17 13 7 13 7 21"></polyline>
                 <polyline points="7 3 7 8 15 8"></polyline>
             </svg>
-            Save Plot
+            Save Unit
             </button>
         </div>
         </div>
@@ -128,12 +128,12 @@
               <input type="number" class="input w-100" id="total_flat" name="total_flat" min="0" value="{{ old('total_flat') }}" placeholder="e.g. 12" required>
             </div>
 
-            {{-- Occupied Flat --}}
+            {{-- Occupied Flat (Auto-calculated from flat tags) --}}
             <div class="col-12 col-md-4" id="occupiedFlatGroup">
               <label for="occupied_flat" class="form-label fw-semibold small mb-1">
-                Occupied Flats <span class="text-danger flat-required-star">*</span>
+                Occupied Flats <span class="text-muted fw-normal">(Auto)</span>
               </label>
-              <input type="number" class="input w-100" id="occupied_flat" name="occupied_flat" min="0" value="{{ old('occupied_flat') }}" placeholder="e.g. 10" required>
+              <input type="number" class="input w-100" id="occupied_flat" name="occupied_flat" min="0" value="{{ old('occupied_flat', 0) }}" placeholder="Auto-calculated" readonly style="background: var(--paper-50); cursor: not-allowed;">
             </div>
 
             {{-- Collection Type --}}
@@ -376,6 +376,16 @@
 
         container.insertBefore(tag, input);
       });
+
+      const occEl = document.getElementById('occupied_flat');
+      const modeEl = document.getElementById('collection_type');
+      if (occEl) {
+        occEl.value = flats.length;
+        occEl.dispatchEvent(new Event('input', { bubbles: true }));
+      }
+      if (modeEl) {
+        modeEl.value = flats.length > 1 ? 'Group' : 'Individual';
+      }
     }
 
     function syncAndRender() {

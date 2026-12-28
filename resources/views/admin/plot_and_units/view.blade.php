@@ -119,12 +119,23 @@
 
             {{-- Flat Tags List --}}
             <div class="mt-3 pt-3 border-top">
-              <span class="d-block hint small mb-2">Registered Flat Units:</span>
-              @if($plotAndUnit->flat_numbers)
+              @php
+                $flatTags = collect(explode(',', (string) $plotAndUnit->flat_numbers))
+                    ->map(fn($f) => trim($f))
+                    ->filter()
+                    ->values();
+              @endphp
+              <span class="d-block hint small mb-2">
+                Registered Flat Units:
+                @if($plotAndUnit->collection_type === 'Group' && $flatTags->count() < (int) $plotAndUnit->occupied_flat)
+                  <span class="text-muted">({{ (int) $plotAndUnit->occupied_flat }} flats billed as Group)</span>
+                @endif
+              </span>
+              @if($flatTags->isNotEmpty())
                 <div class="d-flex flex-wrap gap-1">
-                  @foreach(explode(',', $plotAndUnit->flat_numbers) as $flat)
+                  @foreach($flatTags as $flat)
                     <span class="badge green" style="font-family: var(--font-ledger); font-size: 11px; padding: 3px 8px;">
-                      {{ trim($flat) }}
+                      {{ $flat }}
                     </span>
                   @endforeach
                 </div>

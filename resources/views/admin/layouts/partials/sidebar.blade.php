@@ -22,9 +22,20 @@
             <a class="nav-item {{ request()->routeIs('admin.home') ? 'active' : '' }}" href="{{ route('admin.home') }}"><i class="bi bi-grid-1x2"></i> Dashboard</a>
         </div>
         <!-- Collection -->
-        @if(hasPermission('plot_and_units') || hasPermission('upload_members'))
+        @if(hasPermission('plot_and_units') || hasPermission('upload_members') || hasPermission('roads'))
         <div class="nav-group">
             <div class="nav-group-label">Plot Management</div>
+            @if (hasPermission('roads'))
+            <a class="nav-item {{ request()->routeIs('admin.roads.*') ? 'active' : '' }}" href="{{ route('admin.roads.index') }}">
+                <i class="bi bi-signpost-2"></i> Roads
+            </a>
+            @endif
+            @if(auth()->user()?->role === 'admin')
+            <a class="nav-item {{ request()->routeIs('admin.plots.*') ? 'active' : '' }}" href="{{ route('admin.plots.index') }}">
+                <i class="bi bi-buildings"></i>
+                Plots (Buildings)
+            </a>
+            @endif
             @if (hasPermission('plot_and_units'))
             @php
             $plot_activity = request()->routeIs('admin.plot-and-units.index')
@@ -37,11 +48,11 @@
                     <path d="M3 21V9l9-6 9 6v12" />
                     <path d="M9 21v-8h6v8" />
                 </svg>
-                Plot
+                Units &amp; Members
             </a>
             <a class="nav-item {{ request()->routeIs('admin.missing-flats.*') ? 'active' : '' }}" href="{{ route('admin.missing-flats.index') }}">
                 <i class="bi bi-building-exclamation"></i>
-                Missing Flat
+                Missing Flats
             </a>
             @endif
 
@@ -49,7 +60,7 @@
         @endif
 
         <!-- Member Payment Managaments -->
-        @if(hasPermission('my_payments') || hasPermission('payments_report'))
+        @if(auth()->user()?->role === 'member' && (hasPermission('my_payments') || hasPermission('payments_report')))
         <div class="nav-group">
             <div class="nav-group-label">Payment Management</div>
 
@@ -113,41 +124,41 @@
         <div class="nav-group">
             <div class="nav-group-label">SMS Management</div>
             @if(hasPermission('bulk_sms'))
-
-            <a class="nav-item {{ request()->routeIs('admin.bulksms') ? 'active' : '' }}" href="{{ route('admin.bulksms.index') }}" data-panel="payments">
-                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-                    <rect x="2" y="6" width="20" height="13" rx="2" />
-                    <path d="M2 10h20" />
-                    <path d="M6 15h4" />
-                </svg>
+            <a class="nav-item {{ request()->routeIs('admin.bulksms.index') ? 'active' : '' }}" href="{{ route('admin.bulksms.index') }}">
+                <i class="bi bi-send"></i>
                 Bulk SMS
             </a>
             @endif
             @if(hasPermission('draft_sms'))
-            <a class="nav-item {{ request()->routeIs('admin.draft.*') ? 'active' : '' }}" href="{{ route('admin.draft.index') }}" data-panel="owners">
-                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-                    <circle cx="12" cy="8" r="4" />
-                    <path d="M4 21c1-4 5-6 8-6s7 2 8 6" />
-                </svg>
-                Draft SMS
+            <a class="nav-item {{ request()->routeIs('admin.draft.*') ? 'active' : '' }}" href="{{ route('admin.draft.index') }}">
+                <i class="bi bi-file-earmark-text"></i>
+                SMS Templates
             </a>
             @endif
             @if(hasPermission('sms_history'))
-            <a class="nav-item {{ request()->routeIs('admin.bulksms.smshistory') ? 'active' : '' }}" href="{{ route('admin.bulksms.smshistory') }}" data-panel="owners">
-                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-                    <circle cx="12" cy="8" r="4" />
-                    <path d="M4 21c1-4 5-6 8-6s7 2 8 6" />
-                </svg>
+            <a class="nav-item {{ request()->routeIs('admin.bulksms.smshistory') ? 'active' : '' }}" href="{{ route('admin.bulksms.smshistory') }}">
+                <i class="bi bi-clock-history"></i>
                 SMS History
             </a>
             @endif
         </div>
         @endif
 
-        <!-- Collection Management -->
+        <!-- Reports -->
         @if(hasPermission('plot_report') || hasPermission('bill_report') || hasPermission('bulk_report'))
         <div class="nav-group">
             <div class="nav-group-label">Reports</div>
+            @if(hasPermission('bill_report'))
+            <a class="nav-item {{ request()->routeIs('admin.report.dues*') ? 'active' : '' }}" href="{{ route('admin.report.dues') }}">
+                <i class="bi bi-exclamation-octagon"></i>
+                Due &amp; Defaulter Report
+            </a>
+            <a class="nav-item {{ request()->routeIs('admin.report.roadsummary*') ? 'active' : '' }}" href="{{ route('admin.report.roadsummary') }}">
+                <i class="bi bi-bar-chart-line"></i>
+                Road Financial Summary
+            </a>
+            @endif
+
             @if(hasPermission('plot_report'))
             <a class="nav-item {{ request()->routeIs('admin.report.plotmanagement*') ? 'active' : '' }}" href="{{ route('admin.report.plotmanagement') }}" data-panel="payments">
                 <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
@@ -155,7 +166,7 @@
                     <path d="M2 10h20" />
                     <path d="M6 15h4" />
                 </svg>
-                Plot Management Report
+                Plot &amp; Units Report
             </a>
             @endif
 
@@ -191,9 +202,6 @@
             @endif
             @if (hasPermission('roles'))
             <a class="nav-item {{ request()->routeIs('admin.roles.*') ? 'active' : '' }}" href="{{ route('admin.roles.index') }}"><i class="bi bi-person-badge"></i> Roles</a>
-            @endif
-            @if (hasPermission('roads'))
-            <a class="nav-item {{ request()->routeIs('admin.roads.*') ? 'active' : '' }}" href="{{ route('admin.roads.index') }}"><i class="bi bi-signpost-2"></i> Roads</a>
             @endif
             @if (hasPermission('users'))
             <a class="nav-item {{ request()->routeIs('admin.users.*') ? 'active' : '' }}" href="{{ route('admin.users.index') }}"><i class="bi bi-person"></i> Users</a>

@@ -1,5 +1,29 @@
 @extends('admin.layouts.app')
 
+@push('styles')
+<style>
+  .pagination { margin-bottom: 0; gap: 3px; }
+  .pagination .page-item .page-link {
+    font-size: 12px; font-weight: 500; color: var(--ink-700);
+    background-color: var(--card); border: 1px solid var(--line);
+    border-radius: var(--radius-s, 6px) !important;
+    padding: 4px 9px; min-width: 28px; height: 28px;
+    display: inline-flex; align-items: center; justify-content: center;
+    line-height: 1; transition: all 0.15s ease; box-shadow: none !important;
+  }
+  .pagination .page-item .page-link:hover {
+    background-color: var(--forest-50); border-color: var(--forest-100); color: var(--forest-900);
+  }
+  .pagination .page-item.active .page-link {
+    background-color: var(--forest-800) !important; border-color: var(--forest-900) !important;
+    color: #ffffff !important; font-weight: 600;
+  }
+  .pagination .page-item.disabled .page-link {
+    color: var(--ink-500); background-color: var(--paper-50); border-color: var(--line); opacity: 0.6;
+  }
+</style>
+@endpush
+
 @section('content')
 <section class="panel active" id="panel-roads">
 
@@ -46,8 +70,11 @@
       </div>
 
       {{-- Action Buttons --}}
-      @if(hasPermission('roads', 'edit') || hasPermission('roads', 'delete'))
       <div class="d-inline-flex align-items-center gap-1">
+        <a href="{{ route('admin.roads.show', $road->id) }}" class="btn btn-ghost btn-sm px-2" title="View Plots in Road">
+          <i class="bi bi-eye"></i>
+        </a>
+
         @if(hasPermission('roads', 'edit'))
         <button 
           type="button" 
@@ -79,7 +106,6 @@
         </form>
         @endif
       </div>
-      @endif
 
     </div>
     @empty
@@ -91,8 +117,8 @@
 
   {{-- Pagination --}}
   @if(method_exists($roads, 'hasPages') && $roads->hasPages())
-  <div class="d-flex justify-content-end mt-3">
-    {{ $roads->withQueryString()->links('pagination::bootstrap-5') }}
+  <div class="mt-4">
+    {{ $roads->withQueryString()->onEachSide(1)->links('pagination::bootstrap-5') }}
   </div>
   @endif
 

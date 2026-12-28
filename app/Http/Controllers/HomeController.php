@@ -3,9 +3,12 @@
 namespace App\Http\Controllers;
 
 use App\Models\Bill;
+use App\Models\Bulksms;
 use App\Models\Payment;
+use App\Models\Plot;
 use App\Models\PlotAndUnit;
 use App\Models\Road;
+use App\Models\User;
 use Carbon\Carbon;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Http\Request;
@@ -133,6 +136,185 @@ class HomeController extends Controller
             ];
         }
 
+        $adminOverview = null;
+        if (auth()->user()?->role === 'admin') {
+            $overdueStats = Bill::where('status', 'Overdue')
+                ->selectRaw('COUNT(*) as cnt, COALESCE(SUM(net_amount - paid_amount), 0) as total')
+                ->first();
+
+            $methodBreakdown = Payment::whereBetween('payment_date', [$monthStart->toDateString(), now()->toDateString()])
+                ->select('method', DB::raw('COALESCE(SUM(amount), 0) as total'))
+                ->groupBy('method')
+                ->pluck('total', 'method');
+
+            $missingFlatNosCount = PlotAndUnit::with('plotType')
+                ->where('status', 'Active')
+                ->whereHas('plotType', fn ($q) => $q->whereNotIn('slug', ['empty-plot', 'under-construction']))
+                ->get()
+                ->filter(fn ($u) => $u->hasMissingFlatNumbers())
+                ->count();
+
+            $topDueRoads = DB::table('bills')
+                ->join('plot_and_units', 'plot_and_units.id', '=', 'bills.plot_and_unit_id')
+                ->join('roads', 'roads.id', '=', 'plot_and_units.road_id')
+                ->whereColumn('bills.net_amount', '>', 'bills.paid_amount')
+                ->select('roads.id', 'roads.number', DB::raw('COUNT(bills.id) as bill_count'), DB::raw('COALESCE(SUM(bills.net_amount - bills.paid_amount), 0) as due_total'))
+                ->groupBy('roads.id', 'roads.number')
+                ->orderByDesc('due_total')
+                ->limit(5)
+                ->get();
+
+            $collectorRows = User::where('role', 'collector')->orderBy('name')->get()->map(function ($collector) use ($monthKey, $monthStart) {
+                $cPlotIds = PlotAndUnit::forCollector($collector->id)->pluck('id');
+                $target = $cPlotIds->isEmpty() ? 0.0 : (float) Bill::whereIn('plot_and_unit_id', $cPlotIds)
+                    ->where('billing_month', $monthKey)
+                    ->sum('net_amount');
+                $collected = $cPlotIds->isEmpty() ? 0.0 : (float) Payment::whereHas('bill', fn ($q) => $q->whereIn('plot_and_unit_id', $cPlotIds))
+                    ->whereBetween('payment_date', [$monthStart->toDateString(), now()->toDateString()])
+                    ->sum('amount');
+
+                return [
+                    'id' => $collector->id,
+                    'name' => $collector->name,
+                    'target' => $target,
+                    'collected' => $collected,
+                    'due' => max(0.0, $target - $collected),
+                    'rate' => $target > 0 ? min(100, round(($collected / $target) * 100)) : 0,
+                ];
+            });
+
+            $totalMonthlyPotential = max(1.0, (float) PlotAndUnit::where('status', 'Active')->sum('total_amount'));
+
+            $revenueByType = DB::table('plot_and_units')
+                ->join('plot_types', 'plot_types.id', '=', 'plot_and_units.plot_type_id')
+                ->where('plot_and_units.status', 'Active')
+                ->select('plot_types.name', DB::raw('COUNT(*) as units'), DB::raw('COALESCE(SUM(plot_and_units.total_amount), 0) as rev'))
+                ->groupBy('plot_types.name')
+                ->orderByDesc('rev')
+                ->get()
+                ->map(fn ($r) => [
+                    'name' => $r->name,
+                    'units' => (int) $r->units,
+                    'rev' => (float) $r->rev,
+                    'pct' => round(((float) $r->rev / $totalMonthlyPotential) * 100, 1),
+                ]);
+
+            $collectionModeShare = DB::table('plot_and_units')
+                ->where('status', 'Active')
+                ->select('collection_type', DB::raw('COUNT(*) as units'), DB::raw('COALESCE(SUM(total_amount), 0) as rev'))
+                ->groupBy('collection_type')
+                ->get()
+                ->mapWithKeys(fn ($r) => [
+                    ($r->collection_type ?: 'Individual') => [
+                        'units' => (int) $r->units,
+                        'rev' => (float) $r->rev,
+                        'pct' => round(((float) $r->rev / $totalMonthlyPotential) * 100, 1),
+                    ],
+                ]);
+
+            $roadStats = DB::table('bills')
+                ->join('plot_and_units', 'plot_and_units.id', '=', 'bills.plot_and_unit_id')
+                ->where('bills.billing_month', $monthKey)
+                ->select(
+                    'plot_and_units.road_id',
+                    DB::raw('COALESCE(SUM(bills.net_amount), 0) as billed'),
+                    DB::raw('COALESCE(SUM(bills.paid_amount), 0) as paid'),
+                    DB::raw('COALESCE(SUM(CASE WHEN bills.net_amount > bills.paid_amount THEN bills.net_amount - bills.paid_amount ELSE 0 END), 0) as due')
+                )
+                ->groupBy('plot_and_units.road_id')
+                ->get()
+                ->keyBy('road_id');
+
+            $directCollectorRoadIds = DB::table('collector_road')->pluck('road_id')->flip();
+            $roadPulse = Road::orderBy('number')->get(['id', 'number'])->map(function ($road) use ($roadStats, $directCollectorRoadIds) {
+                $st = $roadStats->get($road->id);
+                $billed = (float) ($st->billed ?? 0);
+                $paid = (float) ($st->paid ?? 0);
+                $due = (float) ($st->due ?? 0);
+                $pct = $billed > 0 ? min(100, round(($paid / $billed) * 100)) : ($due <= 0 ? 100 : 0);
+
+                return [
+                    'id' => $road->id,
+                    'number' => $road->number,
+                    'billed' => $billed,
+                    'paid' => $paid,
+                    'due' => $due,
+                    'pct' => $pct,
+                    'has_road_collector' => $directCollectorRoadIds->has($road->id),
+                ];
+            });
+
+            $invalidPhoneQuery = PlotAndUnit::where('status', 'Active')->where(function ($q) {
+                $q->whereNull('phone')->orWhere('phone', '')->orWhere('phone', 'N/A');
+                if (DB::getDriverName() === 'mysql') {
+                    $q->orWhereRaw("phone NOT REGEXP '^01[3-9][0-9]{8}$'");
+                }
+            });
+            $invalidPhoneCount = $invalidPhoneQuery->count();
+            $customRateCount = PlotAndUnit::where('status', 'Active')->where('is_custom_rate', true)->count();
+
+            $topDueBuildings = DB::table('bills')
+                ->join('plot_and_units', 'plot_and_units.id', '=', 'bills.plot_and_unit_id')
+                ->join('plots', 'plots.id', '=', 'plot_and_units.plot_id')
+                ->join('roads', 'roads.id', '=', 'plots.road_id')
+                ->whereColumn('bills.net_amount', '>', 'bills.paid_amount')
+                ->select(
+                    'plots.id as plot_id',
+                    'roads.number as road',
+                    'plots.holding_no',
+                    'plots.building_name',
+                    DB::raw('MAX(plot_and_units.phone) as phone'),
+                    DB::raw('COALESCE(SUM(bills.net_amount - bills.paid_amount), 0) as due_total')
+                )
+                ->groupBy('plots.id', 'roads.number', 'plots.holding_no', 'plots.building_name')
+                ->orderByDesc('due_total')
+                ->limit(5)
+                ->get();
+
+            $chronicUnits = DB::table('bills')
+                ->whereColumn('net_amount', '>', 'paid_amount')
+                ->select('plot_and_unit_id', DB::raw('COUNT(*) as unpaid_months'), DB::raw('COALESCE(SUM(net_amount - paid_amount), 0) as total_due'))
+                ->groupBy('plot_and_unit_id')
+                ->get();
+            $chronicCount = $chronicUnits->where('unpaid_months', '>=', 2)->count();
+            $chronicAmount = (float) $chronicUnits->where('unpaid_months', '>=', 2)->sum('total_due');
+
+            $last7DaysTotal = (float) Payment::whereBetween('payment_date', [now()->subDays(6)->toDateString(), now()->toDateString()])->sum('amount');
+            $remainingDays = max(1, now()->daysInMonth - now()->day + 1);
+
+            $adminOverview = [
+                'total_roads' => Road::count(),
+                'total_plots' => Plot::count(),
+                'active_units' => PlotAndUnit::where('status', 'Active')->count(),
+                'hold_plots' => Plot::where('status', 'Hold')->count(),
+                'overdue_count' => (int) ($overdueStats->cnt ?? 0),
+                'overdue_amount' => (float) ($overdueStats->total ?? 0),
+                'missing_flat_plots' => Plot::whereRaw('total_flat > COALESCE((SELECT SUM(occupied_flat) FROM plot_and_units WHERE plot_and_units.plot_id = plots.id), 0)')->count(),
+                'missing_flat_nos_units' => $missingFlatNosCount,
+                'invalid_phone_count' => $invalidPhoneCount,
+                'custom_rate_count' => $customRateCount,
+                'chronic_count' => $chronicCount,
+                'chronic_amount' => $chronicAmount,
+                'daily_avg_7d' => round($last7DaysTotal / 7, 0),
+                'required_daily' => round($monthDue / $remainingDays, 0),
+                'remaining_days' => $remainingDays,
+                'sms_sent_month' => Bulksms::where('status', 'sent')->whereMonth('created_at', now()->month)->whereYear('created_at', now()->year)->count(),
+                'sms_pending' => Bulksms::where('status', 'pending')->count(),
+                'methods' => [
+                    'Cash' => (float) ($methodBreakdown['Cash'] ?? 0),
+                    'bKash' => (float) ($methodBreakdown['bKash'] ?? 0),
+                    'Nagad' => (float) ($methodBreakdown['Nagad'] ?? 0),
+                    'Other' => (float) (($methodBreakdown['Bank Transfer'] ?? 0) + ($methodBreakdown['Cheque'] ?? 0)),
+                ],
+                'revenue_by_type' => $revenueByType,
+                'mode_share' => $collectionModeShare,
+                'road_pulse' => $roadPulse,
+                'top_due_roads' => $topDueRoads,
+                'top_due_buildings' => $topDueBuildings,
+                'collectors' => $collectorRows,
+            ];
+        }
+
         $recentBills = (clone $billQuery)->with('plotAndUnit.road')->latest()->take(5)->get();
         $recentCollections = (clone $paymentQuery)->with(['bill.plotAndUnit', 'collector'])
             ->orderByDesc('payment_date')->orderByDesc('id')->take(5)->get();
@@ -141,7 +323,7 @@ class HomeController extends Controller
         return view('admin.dashboard', compact(
             'stats', 'chartMonths', 'monthBilled', 'monthPaid', 'monthDue', 'monthBillCount',
             'recentBills', 'recentCollections', 'recentPlots', 'dashboardSummary', 'dashboardPeriod',
-            'collectorSummary', 'isCollector', 'totalFlats'
+            'collectorSummary', 'isCollector', 'totalFlats', 'adminOverview'
         ));
     }
 
@@ -357,20 +539,29 @@ class HomeController extends Controller
     public function profile()
     {
         $user = auth()->user();
-        $plots = $user->role === 'member' && filled($user->uid)
-            ? PlotAndUnit::with(['road', 'plotType'])->where('unique_id', $user->uid)->orderBy('holding_no')->get()
+        $pageTitle = 'My Profile';
+        $plots = $user->role === 'member'
+            ? PlotAndUnit::with(['road', 'plotType'])
+                ->where(function ($q) use ($user) {
+                    $q->where('user_id', $user->id);
+                    if (filled($user->uid)) {
+                        $q->orWhere('unique_id', $user->uid);
+                    }
+                })
+                ->orderBy('holding_no')
+                ->get()
             : collect();
 
-        return view('admin.profile.profile', compact('user', 'plots'));
+        return view('admin.profile.profile', compact('user', 'plots', 'pageTitle'));
     }
 
     public function updateProfile(Request $request)
     {
         $user = auth()->user();
         $data = $request->validate([
-            'name' => ['required', 'string', 'max:255'],
-            'email' => ['required', 'email', 'unique:users,email,' . $user->id],
-            'phone' => ['required', 'string', 'max:255'],
+            'name'          => ['required', 'string', 'max:255'],
+            'email'         => [$user->role === 'member' ? 'nullable' : 'required', 'email', 'unique:users,email,' . $user->id],
+            'phone'         => ['required', 'string', 'max:255'],
             'profile_image' => ['nullable', 'image', 'mimes:jpg,jpeg,png,webp', 'max:2048'],
         ]);
 
@@ -389,7 +580,7 @@ class HomeController extends Controller
         }
 
         $user->update($data);
-        return redirect()->back()->with('success', 'Profile updated successfully.');
+        return redirect()->route('admin.profile', ['tab' => 'edit'])->with('success', 'Profile updated successfully.');
     }
 
     public function updatePassword(Request $request)
@@ -409,7 +600,7 @@ class HomeController extends Controller
         ]);
 
         $user->update(['password' => bcrypt($data['new_password'])]);
-        return redirect()->back()->with('success', 'Password updated successfully.');
+        return redirect()->route('admin.profile', ['tab' => 'password'])->with('success', 'Password updated successfully.');
     }
     
 }

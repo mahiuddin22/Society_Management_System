@@ -9,6 +9,7 @@ use App\Models\PlotAndUnit;
 use Carbon\Carbon;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Str;
+use Illuminate\Validation\ValidationException;
 
 class BillingService
 {
@@ -17,9 +18,9 @@ class BillingService
      */
     public function generateMonthlyBills(string $month, string $dueDate): array
     {
-        // Changed from 'plot_type' to 'plotType'
         $properties = PlotAndUnit::with('plotType')
             ->where('status', 'Active')
+            ->whereHas('plotType', fn ($q) => $q->where('slug', '!=', 'empty-plot'))
             ->get();
 
         $generated = 0;
@@ -53,22 +54,28 @@ class BillingService
     public function createBillForProperty(PlotAndUnit $property, string $month, string $dueDate): Bill
     {
         return DB::transaction(function () use ($property, $month, $dueDate) {
-            // Access via camelCase relation: plotType
             $slug = $property->plotType?->slug ?? '';
-            $isExempt = in_array($slug, ['under-construction', 'empty-plot']);
+            if ($slug === 'empty-plot') {
+                throw new \RuntimeException('Empty plot is not billable.');
+            }
 
             // Business Rules:
-            // Land / Under-Construction -> strictly 1 billing unit (0 occupied flats)
+            // Under-Construction -> strictly 1 billing unit
             // Regular Properties -> occupied flats count (fallback to 1 if empty)
-            $billingUnits = $isExempt 
-                ? 1 
-                : ($property->occupied_flat > 0 ? (int)$property->occupied_flat : 1);
+            $billingUnits = ($slug === 'under-construction')
+                ? 1
+                : ($property->occupied_flat > 0 ? (int) $property->occupied_flat : 1);
 
-            $rate     = (float)$property->collection_rate;
-            $discount = (float)$property->discount;
+            $rate     = (float) $property->collection_rate;
+            $discount = (float) $property->discount;
 
-            $grossAmount = $rate * $billingUnits;
-            $netAmount   = max(0.00, $grossAmount - $discount);
+            if ($property->is_custom_rate && (float) $property->total_amount > 0) {
+                $netAmount   = (float) $property->total_amount;
+                $grossAmount = $netAmount + $discount;
+            } else {
+                $grossAmount = $rate * $billingUnits;
+                $netAmount   = max(0.00, $grossAmount - $discount);
+            }
 
             // Convert YYYY-MM (e.g. 2026-09) -> MMYYYY (e.g. 092026)
             $monthYear = Carbon::parse($month)->format('mY');
@@ -110,7 +117,15 @@ class BillingService
     public function recordPayment(Bill $bill, array $data, ?int $userId = null): Payment
     {
         return DB::transaction(function () use ($bill, $data, $userId) {
-            $paymentAmount = (float)$data['amount'];
+            $lockedBill = Bill::whereKey($bill->id)->lockForUpdate()->firstOrFail();
+            $paymentAmount = (float) $data['amount'];
+            $remaining = max(0.0, (float) $lockedBill->net_amount - (float) $lockedBill->paid_amount);
+
+            if ($paymentAmount <= 0 || $paymentAmount > $remaining + 0.01) {
+                throw ValidationException::withMessages([
+                    'amount' => 'Payment amount exceeds remaining due of ৳' . number_format($remaining, 2) . '.',
+                ]);
+            }
 
             // Auto-generate transaction_ref if missing
             $trxRef = !empty($data['transaction_ref'])
@@ -118,7 +133,7 @@ class BillingService
                 : 'TRX-' . now()->format('Ymd') . '-' . strtoupper(Str::random(5));
 
             $payment = Payment::create([
-                'bill_id'         => $bill->id,
+                'bill_id'         => $lockedBill->id,
                 'payment_number'  => 'REC-' . date('Ymd') . '-' . strtoupper(Str::random(5)),
                 'amount'          => $paymentAmount,
                 'payment_date'    => $data['payment_date'] ?? now()->toDateString(),
@@ -128,15 +143,15 @@ class BillingService
                 'notes'           => $data['notes'] ?? null,
             ]);
 
-            $newPaid = (float)$bill->paid_amount + $paymentAmount;
-            $bill->paid_amount = $newPaid;
+            $newPaid = (float) $lockedBill->paid_amount + $paymentAmount;
+            $lockedBill->paid_amount = $newPaid;
 
-            if ($newPaid >= (float)$bill->net_amount) {
-                $bill->status = 'Paid';
+            if ($newPaid >= (float) $lockedBill->net_amount - 0.01) {
+                $lockedBill->status = 'Paid';
             } elseif ($newPaid > 0) {
-                $bill->status = 'Partial';
+                $lockedBill->status = 'Partial';
             }
-            $bill->save();
+            $lockedBill->save();
 
             SendPaymentConfirmationSms::dispatch($payment->id)->afterCommit();
 
@@ -144,6 +159,16 @@ class BillingService
         });
     }
 
+
+    /**
+     * Mark unpaid/partial bills past due_date as Overdue.
+     */
+    public function markOverdueBills(): int
+    {
+        return Bill::whereIn('status', ['Unpaid', 'Partial'])
+            ->whereDate('due_date', '<', now()->toDateString())
+            ->update(['status' => 'Overdue']);
+    }
 
     public function sendSMS(Bill $bill, string $message): bool
     {

@@ -311,7 +311,7 @@
               <polyline points="17 8 12 3 7 8"></polyline>
               <line x1="12" y1="3" x2="12" y2="15"></line>
             </svg>
-            <span>Upload Bulk Plot</span>
+            <span>Bulk Upload Units</span>
           </a>
         @endif
 
@@ -322,7 +322,7 @@
               <line x1="12" y1="5" x2="12" y2="19"></line>
               <line x1="5" y1="12" x2="19" y2="12"></line>
             </svg>
-            <span>Add Single Plot</span>
+            <span>Add Unit &amp; Member</span>
           </a>
         @endif
 
@@ -403,6 +403,11 @@
             <td>
               <span class="fw-medium">{{ $unit->occupied_flat ?? 0 }}</span>
               <span class="text-muted">/ {{ $unit->total_flat ?? 0 }} flats</span>
+              @if($unit->hasMissingFlatNumbers())
+                <div class="mt-1">
+                  <span class="badge" style="background: #fef3c7; color: #92400e; font-size: 10px;">Flat Nos Missing</span>
+                </div>
+              @endif
             </td>
 
             {{-- Resident Details --}}

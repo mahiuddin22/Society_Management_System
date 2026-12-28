@@ -27,14 +27,16 @@ class DraftController extends Controller
             $query->where('length', $request->length);
         }
 
-        $drafts = $query->latest()->paginate(25);
+        $drafts = $query->latest()->paginate(25)->withQueryString();
+        $pageTitle = 'SMS Templates';
 
-        return view('admin.draft_sms.index', compact('drafts'));
+        return view('admin.draft_sms.index', compact('drafts', 'pageTitle'));
     }
 
     public function create()
     {
-        return view('admin.draft_sms.create');
+        $pageTitle = 'Create SMS Template';
+        return view('admin.draft_sms.create', compact('pageTitle'));
     }
 
     public function store(Request $request)
@@ -42,7 +44,7 @@ class DraftController extends Controller
         $type       = $request->type;
         $language   = $request->language;
         $message    = $request->message;
-        $sms_length = strlen($message);
+        $sms_length = mb_strlen((string) $message);
         $request->validate([
             'type'      => 'required|string|unique:drafts,type',
             'language'  => 'required|string',
@@ -56,12 +58,13 @@ class DraftController extends Controller
             'length'    => $sms_length,
         ]);
 
-        return redirect()->route('admin.draft.index')->with('success', 'Draft created successfully.');
+        return redirect()->route('admin.draft.index')->with('success', 'SMS template created successfully.');
     }
 
     public function edit($id)
     {
         $data['draft'] = Draft::findOrFail($id);
+        $data['pageTitle'] = 'Edit SMS Template';
         return view('admin.draft_sms.edit', $data);
     }
 
@@ -71,7 +74,7 @@ class DraftController extends Controller
         $type       = $request->type;
         $language   = $request->language;
         $message    = $request->message;
-        $sms_length = strlen($message);
+        $sms_length = mb_strlen((string) $message);
 
         $request->validate([
             'type'      => 'required|string|unique:drafts,type,' . $id,
@@ -86,12 +89,12 @@ class DraftController extends Controller
             'length'    => $sms_length,
         ]);
 
-        return redirect()->route('admin.draft.index')->with('success', 'Draft updated successfully.');
+        return redirect()->route('admin.draft.index')->with('success', 'SMS template updated successfully.');
     }
 
     public function destroy($id)
     {
         Draft::findOrFail($id)->delete();
-        return redirect()->route('admin.draft.index')->with('success', 'Draft deleted successfully.');
+        return redirect()->route('admin.draft.index')->with('success', 'SMS template deleted successfully.');
     }
 }

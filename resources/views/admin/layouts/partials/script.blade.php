@@ -187,4 +187,148 @@
         });
     });
 </script>
+<style>
+    .fg-picker-wrap { position: relative; width: 100%; }
+    .fg-picker-display {
+        cursor: pointer; padding-right: 28px !important;
+        background-color: var(--card) !important; font-size: 12.5px;
+        color: var(--ink-700); user-select: none;
+    }
+    .fg-picker-display.is-disabled {
+        background-color: var(--paper-50) !important; cursor: not-allowed; opacity: .75;
+    }
+    .fg-picker-arrow {
+        position: absolute; top: 50%; right: 10px; transform: translateY(-50%);
+        pointer-events: none; opacity: .65; color: var(--ink-600);
+    }
+    .fg-picker-menu {
+        display: none; position: absolute; top: calc(100% - 1px); left: 0; width: 100%;
+        max-height: 185px; overflow-y: auto; background: var(--card);
+        border: 1px solid var(--line); border-bottom-left-radius: var(--radius-s, 6px);
+        border-bottom-right-radius: var(--radius-s, 6px);
+        box-shadow: 0 4px 14px rgba(23, 56, 34, 0.10); z-index: 1075; padding: 3px 0;
+        scrollbar-width: thin; scrollbar-color: var(--line-strong) transparent;
+    }
+    .fg-picker-opt {
+        padding: 6px 11px; font-size: 12.5px; color: var(--ink-700);
+        cursor: pointer; line-height: 1.4; transition: background .12s ease, color .12s ease;
+    }
+    .fg-picker-opt:hover { background-color: var(--forest-50); color: var(--forest-800); }
+    .fg-picker-opt.active { background-color: var(--forest-100); color: var(--forest-900); font-weight: 600; }
+    .pagination { margin-bottom: 0; gap: 3px; }
+    .pagination .page-item .page-link {
+        font-size: 12px; font-weight: 500; color: var(--ink-700);
+        background-color: var(--card); border: 1px solid var(--line);
+        border-radius: var(--radius-s, 6px) !important;
+        padding: 4px 9px; min-width: 28px; height: 28px;
+        display: inline-flex; align-items: center; justify-content: center;
+        line-height: 1; transition: all 0.15s ease; box-shadow: none !important;
+    }
+    .pagination .page-item .page-link:hover {
+        background-color: var(--forest-50); border-color: var(--forest-100); color: var(--forest-900);
+    }
+    .pagination .page-item.active .page-link {
+        background-color: var(--forest-800) !important; border-color: var(--forest-900) !important;
+        color: #ffffff !important; font-weight: 600;
+    }
+    .pagination .page-item.disabled .page-link {
+        color: var(--ink-500); background-color: var(--paper-50); border-color: var(--line); opacity: 0.6;
+    }
+</style>
+
+<script>
+    document.addEventListener('DOMContentLoaded', function() {
+        document.querySelectorAll('select.select, select.form-select').forEach(function(select) {
+            if (select.dataset.fgEnhanced || select.hasAttribute('data-native-select') || select.multiple) {
+                return;
+            }
+            select.dataset.fgEnhanced = '1';
+
+            const wrap = document.createElement('div');
+            wrap.className = 'fg-picker-wrap';
+            select.parentNode.insertBefore(wrap, select);
+            wrap.appendChild(select);
+
+            select.style.position = 'absolute';
+            select.style.opacity = '0';
+            select.style.pointerEvents = 'none';
+            select.style.width = '1px';
+            select.style.height = '1px';
+            select.tabIndex = -1;
+
+            const display = document.createElement('input');
+            display.type = 'text';
+            display.readOnly = true;
+            display.autocomplete = 'off';
+            display.className = 'input w-100 fg-picker-display' + (select.disabled ? ' is-disabled' : '');
+
+            const arrow = document.createElement('span');
+            arrow.className = 'fg-picker-arrow';
+            arrow.innerHTML = '<svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><path d="m6 9 6 6 6-6"/></svg>';
+
+            const menu = document.createElement('div');
+            menu.className = 'fg-picker-menu';
+
+            wrap.appendChild(display);
+            wrap.appendChild(arrow);
+            wrap.appendChild(menu);
+
+            function syncFromSelect() {
+                const selectedOpt = select.options[select.selectedIndex];
+                display.value = selectedOpt ? selectedOpt.text.trim() : '';
+                menu.querySelectorAll('.fg-picker-opt').forEach(function(optEl) {
+                    optEl.classList.toggle('active', optEl.dataset.val === select.value);
+                });
+            }
+
+            function buildOptions() {
+                menu.innerHTML = '';
+                Array.from(select.options).forEach(function(option) {
+                    const item = document.createElement('div');
+                    item.className = 'fg-picker-opt' + (option.value === select.value ? ' active' : '');
+                    item.dataset.val = option.value;
+                    item.textContent = option.text.trim();
+                    item.addEventListener('click', function(e) {
+                        e.stopPropagation();
+                        select.value = option.value;
+                        syncFromSelect();
+                        menu.style.display = 'none';
+                        select.dispatchEvent(new Event('change', { bubbles: true }));
+                    });
+                    menu.appendChild(item);
+                });
+                syncFromSelect();
+            }
+
+            buildOptions();
+
+            const valueDescriptor = Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, 'value');
+            if (valueDescriptor && valueDescriptor.set) {
+                Object.defineProperty(select, 'value', {
+                    get: function() { return valueDescriptor.get.call(this); },
+                    set: function(v) {
+                        valueDescriptor.set.call(this, v);
+                        syncFromSelect();
+                    }
+                });
+            }
+
+            select.addEventListener('change', syncFromSelect);
+
+            display.addEventListener('click', function(e) {
+                if (select.disabled) return;
+                e.stopPropagation();
+                const isOpen = menu.style.display === 'block';
+                document.querySelectorAll('.fg-picker-menu').forEach(function(m) { m.style.display = 'none'; });
+                menu.style.display = isOpen ? 'none' : 'block';
+            });
+
+            document.addEventListener('click', function(e) {
+                if (!wrap.contains(e.target)) {
+                    menu.style.display = 'none';
+                }
+            });
+        });
+    });
+</script>
 @stack('scripts')

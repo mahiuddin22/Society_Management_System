@@ -4,6 +4,7 @@
 
 namespace App\Http\Controllers;
 
+use App\Models\Plot;
 use App\Models\Road;
 use Exception;
 use Illuminate\Http\Request;
@@ -14,6 +15,31 @@ class RoadController extends Controller
     {
         $data['roads'] = Road::where('number', 'like', '%' . request()->get('search') . '%')->paginate(25);
         return view('admin.roads.index', $data);
+    }
+
+    public function show($id)
+    {
+        $road = Road::findOrFail($id);
+
+        $plots = Plot::with(['plotType', 'units.plotType'])
+            ->withCount('units')
+            ->withSum('units as occupied_sum', 'occupied_flat')
+            ->withSum('units as monthly_total_sum', 'total_amount')
+            ->where('road_id', $road->id)
+            ->orderBy('holding_no')
+            ->paginate(24)
+            ->withQueryString();
+
+        $summary = [
+            'total_plots' => Plot::where('road_id', $road->id)->count(),
+            'total_members' => \App\Models\PlotAndUnit::where('road_id', $road->id)->count(),
+            'total_flats' => (int) Plot::where('road_id', $road->id)->sum('total_flat'),
+            'monthly_total' => (float) \App\Models\PlotAndUnit::where('road_id', $road->id)->sum('total_amount'),
+        ];
+
+        $pageTitle = 'Road - ' . $road->number;
+
+        return view('admin.roads.show', compact('road', 'plots', 'summary', 'pageTitle'));
     }
 
     public function store(Request $request)

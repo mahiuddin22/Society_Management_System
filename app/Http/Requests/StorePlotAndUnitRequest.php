@@ -21,17 +21,35 @@ class StorePlotAndUnitRequest extends FormRequest
     protected function prepareForValidation(): void
     {
         // Sanitize flat tags: uppercase, trim, remove empty & duplicates
+        $flatTagsCount = 0;
         if ($this->has('flat_numbers') && is_string($this->flat_numbers)) {
-            $cleaned = collect(explode(',', $this->flat_numbers))
+            $cleanedList = collect(explode(',', $this->flat_numbers))
                 ->map(fn ($item) => trim(strtoupper($item)))
                 ->filter()
-                ->unique()
-                ->implode(',');
+                ->unique();
+            $flatTagsCount = $cleanedList->count();
 
             $this->merge([
-                'flat_numbers' => $cleaned ?: null,
+                'flat_numbers' => $cleanedList->implode(',') ?: null,
             ]);
         }
+
+        // Auto-calculate occupied_flat from flat tags (never manually entered)
+        $plotTypeSlug = \App\Models\PlotType::find($this->plot_type)?->slug ?? '';
+        if ($plotTypeSlug === 'empty-plot') {
+            $calculatedOccupied = 0;
+        } elseif ($flatTagsCount > 0) {
+            $calculatedOccupied = $flatTagsCount;
+        } elseif ($plotTypeSlug === 'under-construction') {
+            $calculatedOccupied = 1;
+        } else {
+            $calculatedOccupied = 0;
+        }
+
+        $this->merge([
+            'occupied_flat' => $calculatedOccupied,
+            'collection_type' => $calculatedOccupied > 1 ? 'Group' : 'Individual',
+        ]);
 
         // Default discount to 0 if left empty
         if (! $this->filled('discount')) {
@@ -76,7 +94,7 @@ class StorePlotAndUnitRequest extends FormRequest
             'name'               => ['required', 'string', 'max:100'],
             'phone'             => ['required', 'string', 'max:20'],
             'email'              => ['nullable', 'email:rfc,dns', 'max:254'],
-            'status'             => ['required', Rule::in(['Active', 'Inactive'])],
+            'status'             => ['required', Rule::in(['Active', 'Inactive', 'Hold'])],
 
             // 4. Financial Calculations
             'custom_rate_toggle' => ['nullable', 'in:1,true,on'],
@@ -94,21 +112,59 @@ class StorePlotAndUnitRequest extends FormRequest
     public function withValidator($validator): void
     {
         $validator->after(function ($validator) {
+            $plotType       = \App\Models\PlotType::find($this->plot_type);
+            $slug           = $plotType?->slug ?? '';
             $rate           = (float) ($this->collection_rate ?? 0);
             $occupied       = (int) ($this->occupied_flat ?? 0);
             $discount       = (float) ($this->discount ?? 0);
             $submittedTotal = (float) ($this->collection_amount ?? 0);
 
-            // If 0 flats occupied (vacant or under construction), evaluate as 1 unit
-            $billingUnits   = $occupied > 0 ? $occupied : 1;
-            $expectedTotal  = max(0, ($rate * $billingUnits) - $discount);
+            if ($slug !== 'empty-plot') {
+                if ($slug !== 'under-construction') {
+                    $flatTags = collect(explode(',', (string) $this->flat_numbers))
+                        ->map(fn ($f) => trim($f))
+                        ->filter()
+                        ->unique();
 
-            // Allow 0.01 tolerance for client/server floating-point rounding
-            if (abs($expectedTotal - $submittedTotal) > 0.01) {
-                // dd('ok');
+                    if ($flatTags->isEmpty()) {
+                        $validator->errors()->add(
+                            'flat_numbers',
+                            'Flat Numbers / Units are required and must match the occupied flat count.'
+                        );
+                    }
+                }
+
+                $billingUnits  = ($slug === 'under-construction') ? 1 : ($occupied > 0 ? $occupied : 1);
+                $expectedTotal = max(0, ($rate * $billingUnits) - $discount);
+
+                if (! $this->boolean('custom_rate_toggle') && abs($expectedTotal - $submittedTotal) > 0.01) {
+                    $validator->errors()->add(
+                        'collection_amount',
+                        'The submitted collection amount does not match the calculated fee of ৳' . number_format($expectedTotal, 2) . '.'
+                    );
+                }
+            }
+
+            // Prevent duplicate (road_id, holding_no, flat_no)
+            $roadId    = $this->road;
+            $holdingNo = trim((string) $this->holding_no);
+            $flatNo    = $this->filled('flat_no') ? strtoupper(trim((string) $this->flat_no)) : null;
+
+            $duplicateExists = \App\Models\PlotAndUnit::where('road_id', $roadId)
+                ->where('holding_no', $holdingNo)
+                ->where(function ($q) use ($flatNo) {
+                    if ($flatNo === null) {
+                        $q->whereNull('flat_no')->orWhere('flat_no', '');
+                    } else {
+                        $q->whereRaw('UPPER(TRIM(flat_no)) = ?', [$flatNo]);
+                    }
+                })
+                ->exists();
+
+            if ($duplicateExists) {
                 $validator->errors()->add(
-                    'collection_amount',
-                    'The submitted collection amount does not match the calculated fee of ৳' . number_format($expectedTotal, 2) . '.'
+                    $flatNo ? 'flat_no' : 'holding_no',
+                    'This plot and flat/unit already exists.'
                 );
             }
         });

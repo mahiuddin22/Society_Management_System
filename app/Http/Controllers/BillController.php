@@ -23,6 +23,8 @@ class BillController extends Controller
 
     public function index(Request $request)
     {
+        $this->billingService->markOverdueBills();
+
         $query = Bill::with(['plotAndUnit.road', 'plotAndUnit.plotType', 'plotAndUnit.user', 'payments'])->latest('billing_month');
 
         if (Auth::user()->role !== 'admin') {
@@ -90,42 +92,81 @@ class BillController extends Controller
         $stats = [
             'total_billed' => (float)$statsQuery->sum('net_amount'),
             'total_paid'   => (float)$statsQuery->sum('paid_amount'),
-            'unpaid_count' => (clone $statsQuery)->whereIn('status', ['Unpaid', 'Partial'])->count(),
+            'unpaid_count' => (clone $statsQuery)->whereIn('status', ['Unpaid', 'Partial', 'Overdue'])->count(),
         ];
 
         $roads = Road::when(Auth::user()->role !== 'admin', fn ($q) => $q->whereIn('id', PlotAndUnit::forCollector(Auth::id())->select('road_id')))
             ->orderBy('number')->get();
         $plotTypes = PlotType::where('status', 'Active')->get();
 
-        return view('admin.bills.index', compact('bills', 'stats', 'currentMonth', 'roads', 'plotTypes'));
+        $missingFlatUnitsCount = PlotAndUnit::with('plotType')
+            ->where('status', 'Active')
+            ->when(Auth::user()->role !== 'admin', fn ($q) => $q->forCollector(Auth::id()))
+            ->whereHas('plotType', fn ($q) => $q->whereNotIn('slug', ['empty-plot', 'under-construction']))
+            ->get()
+            ->filter(fn ($u) => $u->hasMissingFlatNumbers())
+            ->count();
+
+        $overdueQuery = Bill::where('status', 'Overdue')
+            ->when(Auth::user()->role !== 'admin', fn ($q) => $q->whereHas('plotAndUnit', fn ($pq) => $pq->whereIn('id', $plotIds)));
+        $overdueBillsCount = (clone $overdueQuery)->count();
+        $overdueAmount = (float) (clone $overdueQuery)->selectRaw('COALESCE(SUM(net_amount - paid_amount), 0) as total')->value('total');
+
+        return view('admin.bills.index', compact(
+            'bills', 'stats', 'currentMonth', 'roads', 'plotTypes',
+            'missingFlatUnitsCount', 'overdueBillsCount', 'overdueAmount'
+        ));
     }
 
     public function generate(Request $request)
     {
         $validated = $request->validate([
             'billing_month' => ['required', 'date_format:Y-m'],
-            'due_date'      => ['required', 'date'],
+            'due_date'      => ['nullable', 'date'],
         ]);
+
+        $dueDate = $validated['due_date'] ?? Carbon::createFromFormat('Y-m', $validated['billing_month'])->day(20)->toDateString();
 
         $result = $this->billingService->generateMonthlyBills(
             $validated['billing_month'],
-            $validated['due_date']
+            $dueDate
         );
+        $this->billingService->markOverdueBills();
+
+        $missingFlatUnitsCount = PlotAndUnit::with('plotType')
+            ->where('status', 'Active')
+            ->whereHas('plotType', fn ($q) => $q->whereNotIn('slug', ['empty-plot', 'under-construction']))
+            ->get()
+            ->filter(fn ($u) => $u->hasMissingFlatNumbers())
+            ->count();
+
+        $msg = $result['generated'] > 0
+            ? "Billing Generation: {$result['generated']} newly generated."
+            : 'All bills for this month are already generated.';
+        if ($missingFlatUnitsCount > 0) {
+            $msg .= " Note: {$missingFlatUnitsCount} active unit(s) still have missing flat numbers.";
+        }
 
         return redirect()->route('admin.bills.index', ['month' => $validated['billing_month']])
-            ->with('success', $result['generated'] > 0 ? "Billing Generation: {$result['generated']} newly generated" : 'All the bill already generated');
+            ->with('success', $msg);
     }
 
     public function sendMessage()
     {
+        abort_unless(Auth::user()->role === 'admin', 403);
+
         $query = Bill::with(['plotAndUnit'])->where('status', '!=', 'Paid')->latest('billing_month')->get();
         foreach ($query as $bill) {
-            $phone   = $bill->plotAndUnit->phone;
-            $name    = $bill->plotAndUnit->name;
-            $total   = $bill->net_amount - $bill->paid_amount;
-            $month   = Carbon::parse($bill->billing_month)->format('M Y'); // e.g., Oct 2026
-            $holding = $bill->plotAndUnit->holding_no;
-            $flat    = $bill->plotAndUnit->flat_no;
+            $unit = $bill->plotAndUnit;
+            if (!$unit || !trim((string) $unit->phone)) {
+                continue;
+            }
+            $phone   = $unit->phone;
+            $name    = $unit->name;
+            $total   = $bill->due_balance;
+            $month   = Carbon::parse($bill->billing_month)->format('M Y');
+            $holding = $unit->holding_no;
+            $flat    = $unit->flat_no ?? '';
             $message = "Dear {$name}, your {$month} bill for Holding {$holding}, Flat {$flat} is Tk {$total}. Kindly settle the payment at your earliest convenience. Thank you.";
 
             SendBillSmsJob::dispatch($phone, $name, $total, $month, $holding, $flat, $message);

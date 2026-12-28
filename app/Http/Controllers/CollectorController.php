@@ -20,15 +20,40 @@ class CollectorController extends Controller
             $query->orderBy('number');
         }])->where('role', 'collector');
 
-        if (request()->has('search')  && request()->get('search') != '') {
-            $collectors = $collectors->where(function ($query) {
-                $query->where('name', 'like', '%' . request()->get('search') . '%')
-                    ->orWhere('email', 'like', '%' . request()->get('search') . '%');
+        if (request()->filled('search')) {
+            $s = trim((string) request('search'));
+            $collectors->where(function ($query) use ($s) {
+                $query->where('name', 'like', "%{$s}%")
+                    ->orWhere('email', 'like', "%{$s}%")
+                    ->orWhere('phone', 'like', "%{$s}%");
             });
         }
 
-        $collectors = $collectors->orderBy('name')->paginate(10);
-        return view('admin.collectors.index', compact('collectors'));
+        $collectors = $collectors->orderBy('name')->paginate(12)->withQueryString();
+
+        $billingMonth = DB::table('bills')->max('billing_month') ?: now()->format('Y-m');
+        $collectorStats = [];
+        foreach ($collectors as $col) {
+            $unitIds = PlotAndUnit::forCollector($col->id)->pluck('id');
+            $billAgg = $unitIds->isEmpty()
+                ? null
+                : DB::table('bills')
+                    ->whereIn('plot_and_unit_id', $unitIds)
+                    ->where('billing_month', $billingMonth)
+                    ->selectRaw('COALESCE(SUM(net_amount), 0) as target, COALESCE(SUM(paid_amount), 0) as collected')
+                    ->first();
+
+            $target = (float) ($billAgg->target ?? 0);
+            $collected = (float) ($billAgg->collected ?? 0);
+            $collectorStats[$col->id] = [
+                'units'     => $unitIds->count(),
+                'target'    => $target,
+                'collected' => $collected,
+                'due'       => max(0, $target - $collected),
+            ];
+        }
+
+        return view('admin.collectors.index', compact('collectors', 'collectorStats', 'billingMonth'));
     }
 
     public function paymentHistory($id)
@@ -132,8 +157,9 @@ class CollectorController extends Controller
         }
 
         $export = strtolower((string) $request->query('export'));
-        if (in_array($export, ['csv', 'xlsx'], true)) {
+        if (in_array($export, ['csv', 'xlsx', 'print', 'pdf'], true)) {
             $rows = $query->latest('payment_date')->latest('id')->get();
+            $headings = ['Date', 'Receipt', 'Bill', 'Holding', 'Resident', 'Road', 'Method', 'Transaction', 'Received By', 'Amount'];
             $exportRows = $rows->map(fn ($payment) => [
                 $payment->payment_date?->format('Y-m-d'),
                 $payment->payment_number,
@@ -142,14 +168,25 @@ class CollectorController extends Controller
                 $payment->bill?->plotAndUnit?->name,
                 $payment->bill?->plotAndUnit?->road?->number,
                 $payment->method,
-                $payment->transaction_ref,
-                $payment->collector?->name,
-                $payment->amount,
+                $payment->transaction_ref ?: '—',
+                $payment->collector?->name ?: '—',
+                number_format((float) $payment->amount, 2, '.', ''),
             ])->all();
+
+            if ($export === 'print' || $export === 'pdf') {
+                return view('admin.report.print', [
+                    'title'       => 'Collector Payment History — ' . $collector->name,
+                    'headings'    => $headings,
+                    'rows'        => $exportRows,
+                    'summary'     => ['total_collected' => (float) $rows->sum('amount'), 'receipts' => $rows->count()],
+                    'meta'        => ['Collector' => $collector->name, 'Month' => $request->input('month') ?: 'All Months'],
+                    'generatedAt' => now()->format('d M Y, h:i A'),
+                ]);
+            }
 
             $format = $export === 'csv' ? \Maatwebsite\Excel\Excel::CSV : \Maatwebsite\Excel\Excel::XLSX;
             return Excel::download(
-                new ReportExport(['Date', 'Receipt', 'Bill', 'Holding', 'Resident', 'Road', 'Method', 'Transaction', 'Received By', 'Amount'], $exportRows),
+                new ReportExport($headings, $exportRows),
                 'collector-' . $collector->id . '-payments.' . ($export === 'csv' ? 'csv' : 'xlsx'),
                 $format
             );
@@ -158,8 +195,10 @@ class CollectorController extends Controller
         $totalAmount = (clone $query)->sum('amount');
         $payments = $query->latest('payment_date')->latest('id')->paginate(20)->withQueryString();
 
+        $pageTitle = 'Collector Details — ' . $collector->name;
+
         return view('admin.collectors.payment_history', compact(
-            'collector', 'payments', 'totalAmount', 'performanceMonths', 'performanceSummary'
+            'pageTitle', 'collector', 'payments', 'totalAmount', 'performanceMonths', 'performanceSummary'
         ));
     }
 
@@ -171,17 +210,21 @@ class CollectorController extends Controller
 
     public function update(Request $request, $id)
     {
-        $collector = User::findOrFail($id);
+        $collector = User::where('role', 'collector')->findOrFail($id);
 
         $request->validate([
-            'name'      => 'required|string|max:255',
-            'email'     => 'required|string|email|max:255|unique:users,email,',
-            'role'      => 'required',
+            'name'  => 'required|string|max:255',
+            'email' => 'required|string|email|max:255|unique:users,email,' . $collector->id,
+            'phone' => 'nullable|string|max:25',
+            'role'  => 'nullable|in:collector,admin',
         ]);
 
-        $collector->name    = $request->name;
-        $collector->email   = $request->email;
-        $collector->role    = $request->role;
+        $collector->name  = $request->name;
+        $collector->email = $request->email;
+        $collector->phone = $request->phone;
+        if ($request->filled('role')) {
+            $collector->role = $request->role;
+        }
         $collector->save();
 
         return redirect()

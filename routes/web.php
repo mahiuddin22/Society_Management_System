@@ -12,6 +12,7 @@ use App\Http\Controllers\MemberController;
 use App\Http\Controllers\MissingFlatController;
 use App\Http\Controllers\PaymentController;
 use App\Http\Controllers\PermissionsController;
+use App\Http\Controllers\PlotController;
 use App\Http\Controllers\PlotAndUnitController;
 use App\Http\Controllers\PlotTypeController;
 use App\Http\Controllers\ReportController;
@@ -28,59 +29,62 @@ use Illuminate\Support\Facades\Route;
 Auth::routes();
 Route::get('/', function () {
     if (auth()->check()) {
-        return redirect()->route('admin.home');
+        return auth()->user()->role === 'member'
+            ? redirect()->route('member.mypayment')
+            : redirect()->route('admin.home');
     }
     return redirect()->route('member.otp.phone');
 });
 
-Route::get('/clear-cache', function () {
+Route::middleware(['auth', 'role:admin'])->group(function () {
+    Route::get('/clear-cache', function () {
+        Artisan::call('optimize:clear');
+        Artisan::call('cache:clear');
+        Artisan::call('view:clear');
 
-    Artisan::call('optimize:clear');
-    Artisan::call('cache:clear');
-    Artisan::call('view:clear');
+        return 'Cache, optimized files and views cleared successfully.';
+    });
 
-    return 'Cache, optimized files and views cleared successfully.';
-});
+    Route::get('/testsms', function () {
+        $payload = [
+            'apikey' => config('services.sms.apikey'),
+            'secretkey' => config('services.sms.secretkey'),
+            'callerID' => 'Uttara KS3',
+            'toUser' => '8801760440622',
+            'messageContent' => 'test message',
+        ];
 
-Route::get('/testsms', function () {
-    $payload = [
-        'apikey' => config('services.sms.apikey'),
-        'secretkey' => config('services.sms.secretkey'),
-        'callerID' => 'Uttara KS3',
-        'toUser' => '8801760440622',
-        'messageContent' => 'test message',
-    ];
+        if (!$payload['apikey'] || !$payload['secretkey']) {
+            return response()->json(['message' => 'Test SMS API credentials are missing.'], 500);
+        }
 
-    if (!$payload['apikey'] || !$payload['secretkey']) {
-        return response()->json(['message' => 'Test SMS API credentials are missing.'], 500);
-    }
+        $ch = curl_init('https://sms.covex.com.bd:2765/sendtext');
+        curl_setopt_array($ch, [
+            CURLOPT_POST => true,
+            CURLOPT_HTTPHEADER => ['Content-Type: application/json'],
+            CURLOPT_POSTFIELDS => json_encode($payload),
+            CURLOPT_RETURNTRANSFER => true,
+            CURLOPT_CONNECTTIMEOUT => 10,
+            CURLOPT_TIMEOUT => 30,
+        ]);
 
-    $ch = curl_init('https://sms.covex.com.bd:2765/sendtext');
-    curl_setopt_array($ch, [
-        CURLOPT_POST => true,
-        CURLOPT_HTTPHEADER => ['Content-Type: application/json'],
-        CURLOPT_POSTFIELDS => json_encode($payload),
-        CURLOPT_RETURNTRANSFER => true,
-        CURLOPT_CONNECTTIMEOUT => 10,
-        CURLOPT_TIMEOUT => 30,
-    ]);
+        $body = curl_exec($ch);
+        $curlError = curl_error($ch);
+        $httpStatus = curl_getinfo($ch, CURLINFO_HTTP_CODE);
+        curl_close($ch);
 
-    $body = curl_exec($ch);
-    $curlError = curl_error($ch);
-    $httpStatus = curl_getinfo($ch, CURLINFO_HTTP_CODE);
-    curl_close($ch);
+        if ($body === false) {
+            return response()->json([
+                'http_status' => $httpStatus,
+                'error' => $curlError,
+            ], 502);
+        }
 
-    if ($body === false) {
         return response()->json([
             'http_status' => $httpStatus,
-            'error' => $curlError,
-        ], 502);
-    }
-
-    return response()->json([
-        'http_status' => $httpStatus,
-        'response' => json_decode($body, true) ?? $body,
-    ], $httpStatus >= 200 && $httpStatus < 300 ? 200 : 502);
+            'response' => json_decode($body, true) ?? $body,
+        ], $httpStatus >= 200 && $httpStatus < 300 ? 200 : 502);
+    });
 });
 
 Route::get('/smsbalance', function () {
@@ -143,7 +147,7 @@ Route::middleware('auth')->prefix('member')->as('member.')->group(function () {
     });
 });
 
-Route::middleware(['auth'])->prefix('admin')->as('admin.')->group(function () {
+Route::middleware(['auth', 'role:admin,collector'])->prefix('admin')->as('admin.')->group(function () {
 
     Route::view('user-manual', 'admin.user_manual.index')->name('user-manual');
 
@@ -153,7 +157,6 @@ Route::middleware(['auth'])->prefix('admin')->as('admin.')->group(function () {
         Route::get('notifications', 'notifications')->name('notifications');
         Route::get('notifications/all', 'allNotifications')->name('notifications.all');
         Route::post('notifications/read', 'markNotificationRead')->name('notifications.read');
-        Route::get('settings', 'settings')->name('settings');
         Route::get('profile', 'profile')->name('profile');
         Route::put('update-password', 'updatePassword')->name('password.update');
         Route::put('profile', 'updateProfile')->name('profile.update');
@@ -188,6 +191,7 @@ Route::middleware(['auth'])->prefix('admin')->as('admin.')->group(function () {
         Route::get('/', 'index')->name('index');
         Route::post('store', 'store')->name('store');
         Route::get('{id}/edit', 'edit')->name('edit');
+        Route::get('{id}', 'show')->name('show');
         Route::put('{id}', 'update')->name('update');
         Route::delete('{id}/destroy', 'destroy')->name('destroy');
     });
@@ -233,6 +237,11 @@ Route::middleware(['auth'])->prefix('admin')->as('admin.')->group(function () {
         Route::put('{plot}', 'update')->name('update');
     });
 
+    Route::middleware(['role:admin'])->controller(PlotController::class)->prefix('plots')->name('plots.')->group(function () {
+        Route::get('/', 'index')->name('index');
+        Route::get('{plot}', 'show')->name('show');
+    });
+
     Route::controller(PlotAndUnitController::class)->prefix('plot-and-units')->name('plot-and-units.')->group(function () {
 
         Route::get('bulk-upload', 'bulkUpload')->name('bulk-upload');
@@ -276,31 +285,24 @@ Route::middleware(['auth'])->prefix('admin')->as('admin.')->group(function () {
         Route::delete('/{id}/destroy', 'destroy')->name('destroy');
     });
 
-    // SMS Managements
-    Route::controller(BulkSmsController::class)->prefix('bulksms')->name('bulksms.')->group(function () {
+    // Collectors
+    Route::controller(CollectorController::class)->prefix('collectors')->name('collectors.')->group(function () {
         Route::get('/', 'index')->name('index');
-        Route::get('/draft-sms', 'DraftSMS')->name('draftsms');
-        Route::get('/sms-history', 'SMSHistory')->name('smshistory');
+        Route::get('/{id}/payment-history', 'paymentHistory')->name('payment-history');
+        Route::put('{id}', 'update')->name('update');
+        Route::patch('change-status/{id}', 'changeStatus')->name('change.status');
+        Route::get('assign-road/{id}', 'assignRoad')->name('assign.road');
+        Route::put('assign-road/{id}', 'updateRoad')->name('update.road');
+        Route::delete('{id}/destroy', 'destroy')->name('destroy');
     });
 
     // Report Managements
     Route::controller(ReportController::class)->prefix('report')->name('report.')->group(function () {
         Route::get('/plot-management', 'plotManagement')->name('plotmanagement');
         Route::get('/bill-collections', 'billCollections')->name('billcollections');
+        Route::get('/due-defaulters', 'dueDefaulters')->name('dues');
+        Route::get('/road-summary', 'roadSummary')->name('roadsummary');
         Route::get('/bulk-sms', 'bulkSms')->name('bulksms');
-    });
-
-    // Collectors
-    Route::controller(CollectorController::class)->prefix('collectors')->name('collectors.')->group(function () {
-        Route::get('/', 'index')->name('index');
-        Route::get('/{id}/payment-history', 'paymentHistory')->name('payment-history');
-        Route::get('/receipt/{id}', 'receipt')->name('receipt');
-        Route::get('{id}/edit', 'edit')->name('edit');
-        Route::put('{id}', 'update')->name('update');
-        Route::patch('change-status/{id}', 'changeStatus')->name('change.status');
-        Route::get('assign-road/{id}', 'assignRoad')->name('assign.road');
-        Route::put('assign-road/{id}', 'updateRoad')->name('update.road');
-        Route::delete('{id}/destroy', 'destroy')->name('destroy');
     });
 
     // Settings
@@ -328,11 +330,10 @@ Route::group(['middleware' => ['auth']], function () {
     Route::get('/bkash/create-payment', [App\Http\Controllers\BkashTokenizePaymentController::class, 'createPayment'])->name('bkash-create-payment');
     Route::get('/bkash/callback', [App\Http\Controllers\BkashTokenizePaymentController::class, 'callBack'])->name('bkash-callBack');
 
-    // Those 3 routes will be taken in admin middleware
-    //search payment
-    Route::get('/bkash/search/{trxID}', [App\Http\Controllers\BkashTokenizePaymentController::class, 'searchTnx'])->name('bkash-serach');
-
-    //refund payment routes
-    Route::get('/bkash/refund', [App\Http\Controllers\BkashTokenizePaymentController::class, 'refund'])->name('bkash-refund');
-    Route::get('/bkash/refund/status', [App\Http\Controllers\BkashTokenizePaymentController::class, 'refundStatus'])->name('bkash-refund-status');
+    // Admin-only bKash search and refund routes
+    Route::middleware(['role:admin'])->group(function () {
+        Route::get('/bkash/search/{trxID}', [App\Http\Controllers\BkashTokenizePaymentController::class, 'searchTnx'])->name('bkash-serach');
+        Route::get('/bkash/refund', [App\Http\Controllers\BkashTokenizePaymentController::class, 'refund'])->name('bkash-refund');
+        Route::get('/bkash/refund/status', [App\Http\Controllers\BkashTokenizePaymentController::class, 'refundStatus'])->name('bkash-refund-status');
+    });
 });

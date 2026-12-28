@@ -3,12 +3,18 @@
 namespace App\Http\Controllers;
 
 use App\Models\Bill;
+use App\Models\Payment;
+use App\Services\BillingService;
 use Illuminate\Http\Request;
 use Karim007\LaravelBkashTokenize\Facade\BkashPaymentTokenize;
 use Karim007\LaravelBkashTokenize\Facade\BkashRefundTokenize;
 
 class BkashTokenizePaymentController extends Controller
 {
+    public function __construct(protected BillingService $billingService)
+    {
+    }
+
     public function index()
     {
         return view('bkashT::bkash-payment');
@@ -16,78 +22,124 @@ class BkashTokenizePaymentController extends Controller
 
     public function createPayment(Request $request)
     {
-        $bill = Bill::find($request->bill_id);
-        $inv = uniqid();
-        $request['intent'] = 'sale';
-        $request['mode'] = '0011'; //0011 for checkout
-        $request['payerReference'] = $inv;
-        $request['currency'] = 'BDT';
-        $request['amount'] = $bill->due_balance;
-        $request['merchantInvoiceNumber'] = $inv;
-        $request['callbackURL'] = config("bkash.callbackURL");;
+        $validated = $request->validate([
+            'bill_id' => ['required', 'integer', 'exists:bills,id'],
+        ]);
 
-        $request_data_json = json_encode($request->all());
+        $bill = Bill::with('plotAndUnit')->findOrFail($validated['bill_id']);
+        $user = auth()->user();
 
-        $response =  BkashPaymentTokenize::cPayment($request_data_json);
-        //$response =  BkashPaymentTokenize::cPayment($request_data_json,1); //last parameter is your account number for multi account its like, 1,2,3,4,cont..
-        //store paymentID and your account number for matching in callback request
-        // dd($response) //if you are using sandbox and not submit info to bkash use it for 1 response
-        if (isset($response['bkashURL'])) return redirect()->away($response['bkashURL']);
-        else return redirect()->back()->with('error-alert2', $response['statusMessage']);
+        if ($user->role === 'member') {
+            $ownsUnit = $bill->plotAndUnit && (
+                (int) $bill->plotAndUnit->user_id === (int) $user->id ||
+                ($user->uid && $bill->plotAndUnit->unique_id === $user->uid)
+            );
+            abort_unless($ownsUnit, 403);
+        }
+
+        if ($bill->due_balance <= 0) {
+            return redirect()->back()->with('error-alert2', 'This bill is already paid.');
+        }
+
+        $inv = uniqid('BK-');
+        $payload = [
+            'intent' => 'sale',
+            'mode' => '0011',
+            'payerReference' => $inv,
+            'currency' => 'BDT',
+            'amount' => $bill->due_balance,
+            'merchantInvoiceNumber' => $inv,
+            'callbackURL' => config('bkash.callbackURL'),
+        ];
+
+        $response = BkashPaymentTokenize::cPayment(json_encode($payload));
+
+        if (isset($response['bkashURL'], $response['paymentID'])) {
+            session([
+                "bkash_payment_{$response['paymentID']}" => [
+                    'bill_id' => $bill->id,
+                    'user_id' => $user->id,
+                    'amount' => $bill->due_balance,
+                ],
+            ]);
+            return redirect()->away($response['bkashURL']);
+        }
+
+        return redirect()->back()->with('error-alert2', $response['statusMessage'] ?? 'Unable to initiate bKash payment.');
     }
 
     public function callBack(Request $request)
     {
-        //callback request params
-        // paymentID=your_payment_id&status=success&apiVersion=1.2.0-beta
-        //using paymentID find the account number for sending params
-
-        if ($request->status == 'success'){
+        if ($request->status == 'success') {
             $response = BkashPaymentTokenize::executePayment($request->paymentID);
-            //$response = BkashPaymentTokenize::executePayment($request->paymentID, 1); //last parameter is your account number for multi account its like, 1,2,3,4,cont..
-            if (!$response){ //if executePayment payment not found call queryPayment
+            if (!$response) {
                 $response = BkashPaymentTokenize::queryPayment($request->paymentID);
-                //$response = BkashPaymentTokenize::queryPayment($request->paymentID,1); //last parameter is your account number for multi account its like, 1,2,3,4,cont..
             }
 
-            if (isset($response['statusCode']) && $response['statusCode'] == "0000" && $response['transactionStatus'] == "Completed") {
-                /*
-                 * for refund need to store
-                 * paymentID and trxID
-                 * */
-                return BkashPaymentTokenize::success('Thank you for your payment', $response['trxID']);
+            if (isset($response['statusCode']) && $response['statusCode'] == '0000' && ($response['transactionStatus'] ?? '') == 'Completed') {
+                $meta = session()->pull("bkash_payment_{$request->paymentID}");
+                $trxId = $response['trxID'] ?? null;
+
+                if ($meta && isset($meta['bill_id']) && $trxId && !Payment::where('transaction_ref', $trxId)->exists()) {
+                    $bill = Bill::find($meta['bill_id']);
+                    if ($bill && $bill->due_balance > 0) {
+                        $amount = min((float) ($response['amount'] ?? $meta['amount']), $bill->due_balance);
+                        if ($amount > 0) {
+                            $this->billingService->recordPayment($bill, [
+                                'amount' => $amount,
+                                'method' => 'bKash',
+                                'transaction_ref' => $trxId,
+                                'payment_date' => now()->toDateString(),
+                                'notes' => 'Online bKash payment (' . $request->paymentID . ')',
+                            ], $meta['user_id'] ?? auth()->id());
+                        }
+                    }
+                }
+
+                return BkashPaymentTokenize::success('Thank you for your payment', $trxId);
             }
-            return BkashPaymentTokenize::failure($response['statusMessage']);
-        }else if ($request->status == 'cancel'){
-            return BkashPaymentTokenize::cancel('Your payment is canceled');
-        }else{
-            return BkashPaymentTokenize::failure('Your transaction is failed');
+
+            return BkashPaymentTokenize::failure($response['statusMessage'] ?? 'Payment failed');
         }
+
+        if ($request->status == 'cancel') {
+            return BkashPaymentTokenize::cancel('Your payment is canceled');
+        }
+
+        return BkashPaymentTokenize::failure('Your transaction is failed');
     }
 
     public function searchTnx($trxID)
     {
-        //response
         return BkashPaymentTokenize::searchTransaction($trxID);
-        //return BkashPaymentTokenize::searchTransaction($trxID,1); //last parameter is your account number for multi account its like, 1,2,3,4,cont..
     }
 
     public function refund(Request $request)
     {
-        $paymentID='Your payment id';
-        $trxID='your transaction no';
-        $amount=5;
-        $reason='this is test reason';
-        $sku='abc';
-        //response
-        return BkashRefundTokenize::refund($paymentID,$trxID,$amount,$reason,$sku);
-        //return BkashRefundTokenize::refund($paymentID,$trxID,$amount,$reason,$sku, 1); //last parameter is your account number for multi account its like, 1,2,3,4,cont..
+        $validated = $request->validate([
+            'paymentID' => ['required', 'string'],
+            'trxID' => ['required', 'string'],
+            'amount' => ['required', 'numeric', 'min:1'],
+            'reason' => ['required', 'string', 'max:255'],
+            'sku' => ['nullable', 'string', 'max:100'],
+        ]);
+
+        return BkashRefundTokenize::refund(
+            $validated['paymentID'],
+            $validated['trxID'],
+            $validated['amount'],
+            $validated['reason'],
+            $validated['sku'] ?? 'society-bill'
+        );
     }
+
     public function refundStatus(Request $request)
     {
-        $paymentID='Your payment id';
-        $trxID='your transaction no';
-        return BkashRefundTokenize::refundStatus($paymentID,$trxID);
-        //return BkashRefundTokenize::refundStatus($paymentID,$trxID, 1); //last parameter is your account number for multi account its like, 1,2,3,4,cont..
+        $validated = $request->validate([
+            'paymentID' => ['required', 'string'],
+            'trxID' => ['required', 'string'],
+        ]);
+
+        return BkashRefundTokenize::refundStatus($validated['paymentID'], $validated['trxID']);
     }
 }
